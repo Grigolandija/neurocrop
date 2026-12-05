@@ -1,13 +1,11 @@
 import { useEffect, useSyncExternalStore, type ReactNode } from 'react'
-import { mobileWorkspaceViewport as mobileViewport } from '../state/mobileWorkspace'
-import { useLocation } from 'react-router'
 import { useInterfaceLanguage } from '../i18n'
 import './DesktopOnlyGate.css'
 
 // Mobile workspaces are retired. Require a touch-oriented device: temporary
 // viewport changes (including full-page capture) must not unmount desktop
 // sessions, dismiss dialogs or discard unsaved workspace state.
-
+const mobileViewport = window.matchMedia('(pointer: coarse) and (max-width: 767px), (pointer: coarse) and (max-width: 1023px) and (max-height: 500px)')
 const subscribe = (listener: () => void) => {
   mobileViewport.addEventListener('change', listener)
   return () => mobileViewport.removeEventListener('change', listener)
@@ -49,8 +47,7 @@ function MobileRetirementNotice() {
 
 export default function DesktopOnlyGate({ children }: { children: ReactNode }) {
   const mobile = useSyncExternalStore(subscribe, isMobileViewport, () => false)
-  const { pathname } = useLocation()
-  const mobilePages = ['/accept-invite', '/forgot-password', '/reset-password', '/es-finansuojamas-projektas']
-  if (mobile && !mobilePages.includes(pathname.replace(/\/$/, ''))) return <MobileRetirementNotice />
+  // Public funding information must remain accessible on every device.
+  if (mobile && window.location.pathname !== '/es-finansuojamas-projektas') return <MobileRetirementNotice />
   return children
 }
