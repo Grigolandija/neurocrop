@@ -1,7 +1,9 @@
+import { NodeDataLinks } from './NodeDataLinks'
 import NodeSupport from './NodeSupport'
 import SensorHeightEditor from './SensorHeightEditor'
-import { translateInterfaceText as tx } from '../../i18n'
-import { useEffect, useMemo, useState, type FormEvent } from 'react'
+import { getInterfaceLanguage, translateInterfaceText as tx } from '../../i18n'
+import { WorkspaceRole } from '../../state/workspaceRole'
+import { useContext, useRef, useEffect, useMemo, useState, type FormEvent } from 'react'
 import { useLocation, useNavigate } from 'react-router'
 import { ModalPortal } from '../../components/ModalPortal'
 import { StructureHeader, StructureSummary, StructureFooter } from '../../components/StructureWorkspace'
@@ -83,7 +85,7 @@ type Sensor = Omit<Partial<SensorContext>, 'spatialScope'> & {
   inheritedFromNode?: boolean
 }
 
-const translate = (english: string) => english
+const translate = (english: string, lithuanian: string) => getInterfaceLanguage() === 'lt' ? lithuanian : english
 
 function records(payload: unknown, keys: string[]) {
   if (Array.isArray(payload)) return payload as JsonRecord[]
@@ -211,6 +213,7 @@ const targetTypes = [
 ] as const
 
 export default function NodesWorkspace() {
+  const canManageNodes = ['owner', 'admin', 'technician'].includes(useContext(WorkspaceRole))
   const location = useLocation()
   const navigate = useNavigate()
   const [areas, setAreas] = useState<Area[]>([])
@@ -474,7 +477,7 @@ export default function NodesWorkspace() {
     const radioSignal = [Number.isFinite(selectedNode.rssi) ? `${selectedNode.rssi} dBm` : '', Number.isFinite(selectedNode.snr) ? `SNR ${selectedNode.snr}` : '', Number.isFinite(selectedNode.spreadingFactor) ? `SF${selectedNode.spreadingFactor}` : ''].filter(Boolean).join(' · ')
     return <div className="node-detail-page nc-monitor-page" data-react-nodes-workspace>
       <nav className="node-detail-breadcrumbs" aria-label="Breadcrumb"><button onClick={() => navigate('/nodes')}>{tx("Nodes")}</button><i className="fa-solid fa-chevron-right" /><span>{selectedNode.name}</span></nav>
-      <header className="node-detail-head"><div><p>{tx("Sensor node")}</p><h2>{selectedNode.name}</h2><span>{selectedNode.simulated ? `${tx("Simulated")} · ` : ''}{selectedNode.areaName} · {selectedNode.sectionName}</span></div><div className="node-detail-actions"><button type="button" className="node-detail-secondary-action actionable" onClick={() => openEditor(selectedNode)}><i className="fa-solid fa-pen" />{tx("Edit node")}</button></div></header>
+      <header className="node-detail-head"><div><p>{tx("Sensor node")}</p><h2>{selectedNode.name}</h2><span>{selectedNode.simulated ? `${tx("Simulated")} · ` : ''}{selectedNode.areaName} · {selectedNode.sectionName}</span></div><div className="node-detail-actions">{selectedNode.devEui && <NodeDataLinks devEui={selectedNode.devEui} name={selectedNode.name} />}{canManageNodes && <button type="button" className="node-detail-secondary-action actionable" onClick={() => openEditor(selectedNode)}><i className="fa-solid fa-pen" />{tx("Edit node")}</button>}</div></header>
       {feedback ? <div className="management-notice success"><i className="fa-solid fa-circle-check" />{feedback}</div> : null}
       {modalError && !editor ? <div className="management-notice warning"><i className="fa-solid fa-triangle-exclamation" />{modalError}</div> : null}
       <NodeSupport key={selectedNode.devEui} devEui={selectedNode.devEui} support={selectedNode.support} simulated={selectedNode.simulated} />
@@ -490,7 +493,7 @@ export default function NodesWorkspace() {
 
         <section className="node-detail-section"><header><p>{tx("Hardware")}</p><h3>{tx("Installed sensors")}</h3><span className="nc-sensor-section-help">{tx("Sensors use the Node position and height. Set a separate sensor height only when it differs from the Node.")}</span></header>
           {sensorsLoading ? <p className="node-detail-muted"><i className="fa-solid fa-spinner fa-spin" /> {tx("Loading detected sensors…")}</p> : detected.length ? <div className="nc-sensor-groups">
-            {integratedSensors.length ? <section className="nc-sensor-group"><header><div><h4>{tx("Integrated air climate sensor")}</h4><p>{tx("Measures air temperature and humidity around the Node.")}</p></div></header><div className="node-detail-sensors">{integratedSensors.map((sensor, index) => <SensorRow sensor={sensor} index={index} configurable={sensor.configurable === true} initiallyOpen={openSensorSetup && index === 0} returnToNodesOnClose={openSensorSetup} busy={busy} error={modalError} onSave={saveSensor} onHeightSave={saveHeight} key={`${sensor.port || sensorLabel(sensor)}-${index}`} />)}</div></section> : null}
+            {integratedSensors.length ? <section className="nc-sensor-group"><header><div><h4>{tx("Integrated air climate sensor")}</h4><p>{tx("Measures air temperature and humidity around the Node.")}</p></div></header><div className="node-detail-sensors">{integratedSensors.map((sensor, index) => <SensorRow sensor={sensor} index={index} configurable={canManageNodes && sensor.configurable === true} initiallyOpen={openSensorSetup && index === 0} returnToNodesOnClose={openSensorSetup} busy={busy} error={modalError} onSave={saveSensor} onHeightSave={saveHeight} key={`${sensor.port || sensorLabel(sensor)}-${index}`} />)}</div></section> : null}
             {connectedSensors.length ? <section className="nc-sensor-group"><header><div><h4>{tx("Connected sensors and probes")}</h4><p>{tx("These sensors use the same location as the Node.")}</p></div></header><div className="node-detail-sensors">{connectedSensors.map((sensor, index) => <SensorRow sensor={sensor} index={index + integratedSensors.length} configurable={false} initiallyOpen={false} returnToNodesOnClose={false} busy={busy} error={modalError} onSave={saveSensor} onHeightSave={saveHeight} key={`${sensor.port || sensorLabel(sensor)}-${index}`} />)}</div></section> : null}
           </div> : <p className="node-detail-muted">{tx("No sensor presence information was reported.")}</p>}
         </section>
@@ -502,7 +505,7 @@ export default function NodesWorkspace() {
   return <div className="node-fleet-page nc-structure-page nc-monitor-page" data-react-nodes-workspace>
     <StructureHeader className="node-fleet-page-head" eyebrow={tx('Device fleet')} title={tx('Sensor nodes')}
       description={tx('Check node status, location, battery and when data last arrived.')}
-      action={<button type="button" className="node-fleet-primary-action actionable" onClick={openRegistration}><i className="fa-solid fa-plus" aria-hidden="true" />{tx('Register node')}</button>} />
+      action={canManageNodes && <button type="button" className="node-fleet-primary-action actionable" onClick={openRegistration}><i className="fa-solid fa-plus" aria-hidden="true" />{tx('Register node')}</button>} />
     <StructureSummary className="nc-node-fleet-summary" label={tx('Node fleet status')} loading={false} items={[
       { label: tx('All nodes'), value: counts.total, active: stateFilter === 'all', onClick: () => setStateFilter('all') },
       { label: tx('Reporting normally'), value: counts.healthy, active: stateFilter === 'healthy', onClick: () => setStateFilter(stateFilter === 'healthy' ? 'all' : 'healthy') },
@@ -516,18 +519,18 @@ export default function NodesWorkspace() {
         <label><span>{tx('Area')}</span><select value={areaFilter} onChange={event => setAreaFilter(event.target.value)}><option value="all">{tx('All areas')}</option>{areas.map(area => <option value={area.id} key={area.id}>{area.name}</option>)}</select></label>
         <label><span>{tx('State')}</span><select value={stateFilter} onChange={event => setStateFilter(event.target.value)}><option value="all">{tx('All states')}</option><option value="healthy">{tx('Reporting normally')}</option><option value="fault">{tx('Needs attention')}</option><option value="offline">{tx('Offline')}</option></select></label>
       </div>
-      <div className="nc-data-table-wrap"><table className="nc-data-table nc-node-table"><thead><tr><th>{tx("Node")}</th><th>{tx("Location")}</th><th>{tx("State")}</th><th>{tx("Battery")}</th><th>{tx("Latest data")}</th><th>{tx("Sensor setup")}</th><th /></tr></thead><tbody>
+      <div className="nc-data-table-wrap"><table className="nc-data-table nc-node-table"><thead><tr><th>{tx("Node")}</th><th>{tx("Location")}</th><th>{tx("State")}</th><th>{tx("Battery")}</th><th>{tx("Latest data")}</th><th>{tx("Sensor setup")}</th><th>{tx("Measurements")}</th></tr></thead><tbody>
         {visibleNodes.length ? visibleNodes.map((node) => {
           const state = nodeState(node)
           const lastPayload = formatLastPayload(node, node, translate)
           const batteryLow = Number.isFinite(node.level) && Number(node.level) < 30
           return <tr key={node.devEui || node.id}>
             <td><button type="button" className="nc-node-identity" onClick={() => navigate(`/nodes/${encodeURIComponent((node.devEui || node.id).toLowerCase())}`)}><strong>{node.name}</strong>{node.simulated ? <em>{tx("Simulated")}</em> : null}{node.targetName ? <small>{node.targetName}</small> : null}</button></td>
-            <td data-label={tx('Location')}><strong>{node.sectionName}</strong><small>{node.areaName}</small></td>
+            <td data-label={tx('Location')}><strong>{node.sectionName}</strong>{node.areaName !== node.sectionName && <small>{node.areaName}</small>}</td>
             <td><span className={`nc-status-new ${state.tone}`}><span className={`nc-state-dot ${state.tone}`} />{tx(state.label)}</span></td>
             <td data-label={tx('Battery')}><span className={`nc-node-battery ${batteryLow ? 'is-low' : ''}`}><i className={`fa-solid ${Number(node.level) < 25 ? 'fa-battery-quarter' : 'fa-battery-three-quarters'}`} />{Number.isFinite(node.level) ? `${node.transportStatus === 'offline' ? 'Last ' : ''}${node.level}%` :tx("Battery unknown")}</span></td>
-            <td data-label={tx('Latest data')}>{lastPayload.relative}</td><td><button type="button" className="nc-node-sensor-setup-button" onClick={() => navigate(`/nodes/${encodeURIComponent((node.devEui || node.id).toLowerCase())}?setup=sensors`)}><i className="fa-solid fa-sliders" />{tx("Configure sensors")}</button></td>
-            <td><button type="button" className="nc-row-arrow" onClick={() => navigate(`/nodes/${encodeURIComponent((node.devEui || node.id).toLowerCase())}`)} aria-label={`Open ${node.name} details`}><i className="fa-solid fa-chevron-right" /></button></td>
+            <td data-label={tx('Latest data')}>{lastPayload.relative}</td><td><button type="button" className="nc-node-sensor-setup-button" onClick={() => navigate(`/nodes/${encodeURIComponent((node.devEui || node.id).toLowerCase())}${canManageNodes ? '?setup=sensors' : ''}`)}><i className="fa-solid fa-sliders" />{tx(canManageNodes ? "Configure sensors" : "Sensors")}</button></td>
+            <td className="nc-node-data-cell">{node.devEui ? <NodeDataLinks devEui={node.devEui} name={node.name} /> : "—"}</td>
           </tr>
         }) : <tr><td colSpan={7} className="nc-node-empty">{nodes.length ?tx("No nodes match these filters.") :tx("No nodes registered yet.")}</td></tr>}
       </tbody></table></div>
@@ -541,6 +544,7 @@ export default function NodesWorkspace() {
 function SensorRow({ sensor, index, configurable, initiallyOpen, returnToNodesOnClose, busy, error, onSave, onHeightSave }: { sensor: Sensor; index: number; configurable: boolean; initiallyOpen: boolean; returnToNodesOnClose: boolean; busy: boolean; error: string; onSave: (sensor: Sensor, context: SensorContext) => Promise<boolean>; onHeightSave: (sensor: Sensor, height: number | null) => Promise<boolean> }) {
   const navigate = useNavigate()
   const [editing, setEditing] = useState(initiallyOpen)
+  const canManageHeight = ['owner', 'admin', 'technician'].includes(useContext(WorkspaceRole))
   const [heightEditing,setHeightEditing]=useState(false)
   const isAirClimateSensor = ['sht45', 'internal'].includes(sensor.port || '')
   const isTemperatureProbe = ['ds18b20', 'onewire'].includes(sensor.port || '')
@@ -594,7 +598,7 @@ function SensorRow({ sensor, index, configurable, initiallyOpen, returnToNodesOn
     if (returnToNodesOnClose) navigate('/nodes', { replace: true })
   }
   const actionLabel = setupNeedsAttention ? tx("Set up") : tx("Climate use")
-  return <><div className="nc-node-sensor-row"><span><i className={`fa-solid ${index % 2 ? 'fa-temperature-half' : 'fa-wave-square'}`} /></span><div><strong>{displayName}</strong><small>{summary}</small></div><div className="nc-node-sensor-actions">{sensor.configurable && !isAirClimateSensor ? <button type="button" className="nc-sensor-height-trigger" onClick={()=>setHeightEditing(true)}><i className="fa-solid fa-arrows-up-down" />{sensor.heightCm == null ? tx("Set height") : `${sensor.heightCm/100} m`}</button> : null}<span className="node-detail-status" data-tone={setupNeedsAttention ? 'warning' : 'optimal'}><i className="fa-solid fa-circle" />{tx(setupNeedsAttention ? "Needs setup" : "Ready")}</span>{configurable ? <button type="button" className="nc-sensor-context-toggle" data-attention={setupNeedsAttention} onClick={() => setEditing(true)}><i className={`fa-solid ${isAirClimateSensor ? 'fa-cloud-sun' : 'fa-location-dot'}`} />{actionLabel}</button> : null}</div></div>{heightEditing ? <SensorHeightEditor name={displayName} heightCm={sensor.heightCm} busy={busy} error={error} onClose={()=>setHeightEditing(false)} onSave={height=>onHeightSave(sensor,height)} /> : null}{configurable && editing ? <ModalPortal><div className="nc-nodes-modal-layer"><button className="nc-nodes-modal-backdrop" onClick={closeSetup} aria-label={tx("Close")} /><section className="management-modal-shell nc-sensor-setup-modal" role="dialog" aria-modal="true" aria-labelledby={`sensorSetupTitle-${index}`}><header className="node-edit-modal-head"><div><p className="eyebrow">{tx("Sensor measurement")}</p><h2 id={`sensorSetupTitle-${index}`}>{displayName}</h2><span>{summary}</span></div><button type="button" className="node-edit-close" onClick={closeSetup} aria-label={tx("Close setup")}><i className="fa-solid fa-xmark" /></button></header><div className="nc-node-sensor-context">
+  return <><div className="nc-node-sensor-row"><span><i className={`fa-solid ${index % 2 ? 'fa-temperature-half' : 'fa-wave-square'}`} /></span><div><strong>{displayName}</strong><small>{summary}</small></div><div className="nc-node-sensor-actions">{canManageHeight && sensor.configurable && !isAirClimateSensor ? <button type="button" className="nc-sensor-height-trigger" onClick={()=>setHeightEditing(true)}><i className="fa-solid fa-arrows-up-down" />{sensor.heightCm == null ? tx("Set height") : `${sensor.heightCm/100} m`}</button> : null}<span className="node-detail-status" data-tone={setupNeedsAttention ? 'warning' : 'optimal'}><i className="fa-solid fa-circle" />{tx(setupNeedsAttention ? "Needs setup" : "Ready")}</span>{configurable ? <button type="button" className="nc-sensor-context-toggle" data-attention={setupNeedsAttention} onClick={() => setEditing(true)}><i className={`fa-solid ${isAirClimateSensor ? 'fa-cloud-sun' : 'fa-location-dot'}`} />{actionLabel}</button> : null}</div></div>{heightEditing ? <SensorHeightEditor name={displayName} heightCm={sensor.heightCm} busy={busy} error={error} onClose={()=>setHeightEditing(false)} onSave={height=>onHeightSave(sensor,height)} /> : null}{configurable && editing ? <ModalPortal><div className="nc-nodes-modal-layer"><button className="nc-nodes-modal-backdrop" onClick={closeSetup} aria-label={tx("Close")} /><section className="management-modal-shell nc-sensor-setup-modal" role="dialog" aria-modal="true" aria-labelledby={`sensorSetupTitle-${index}`}><header className="node-edit-modal-head"><div><p className="eyebrow">{tx("Sensor measurement")}</p><h2 id={`sensorSetupTitle-${index}`}>{displayName}</h2><span>{summary}</span></div><button type="button" className="node-edit-close" onClick={closeSetup} aria-label={tx("Close setup")}><i className="fa-solid fa-xmark" /></button></header><div className="nc-node-sensor-context">
       <div className="nc-sensor-purpose-question wide"><span className="nc-sensor-step">1</span><div><strong>{tx("What does this sensor represent?")}</strong><span>{tx("Configure this sensor separately from the other sensors connected to the node.")}</span></div></div>
       <div className="nc-sensor-purpose-cards wide">
         <button type="button" data-selected={choice === 'section'} onClick={() => choosePurpose('section')}><i className="fa-solid fa-layer-group" /><span><strong>{tx("The whole Area / group")}</strong><small>{tx("Use when this reading represents the general growing climate.")}</small></span><i className="fa-solid fa-circle-check nc-sensor-choice-check" /></button>
@@ -609,8 +613,27 @@ function SensorRow({ sensor, index, configurable, initiallyOpen, returnToNodesOn
 }
 
 function RegistrationModal({ registration, areas, sections, busy, error, onChange, onAreaChange, onClose, onSubmit }: { registration: Registration; areas: Area[]; sections: Section[]; busy: boolean; error: string; onChange: (value: Registration) => void; onAreaChange: (id: string) => void; onClose: () => void; onSubmit: (event: FormEvent) => void }) {
+  const dialogRef = useRef<HTMLElement>(null)
+  useEffect(() => {
+    const opener = document.activeElement
+    const dialog = dialogRef.current
+    const field = dialog?.querySelector<HTMLElement>('form select, form input') ?? dialog?.querySelector('button')
+    field?.focus()
+    return () => { if (opener instanceof HTMLElement && opener.isConnected) opener.focus() }
+  }, [])
+
   const availableSections = sections.filter((section) => section.areaId === registration.areaId && !section.isAreaDefault)
-  return <ModalPortal><div className="nc-nodes-modal-layer"><button className="nc-nodes-modal-backdrop" onClick={onClose} aria-label={tx("Close")} /><section className="management-modal-shell node-edit-modal node-register-modal" role="dialog" aria-modal="true" aria-labelledby="nodeRegistrationTitle"><header className="node-edit-modal-head"><div><p className="eyebrow">{tx("Register hardware")}</p><h2 id="nodeRegistrationTitle">{tx("Connect a sensor node")}</h2><span>{tx("Assign this Node to the Area where it is installed.")}</span></div><button type="button" className="node-edit-close" onClick={onClose} aria-label="Close register node dialog"><i className="fa-solid fa-xmark" /></button></header>
+  return <ModalPortal><div className="nc-nodes-modal-layer"><button className="nc-nodes-modal-backdrop" onClick={onClose} aria-label={tx("Close")} /><section ref={dialogRef} onKeyDown={event => {
+      if (event.key === 'Escape' && !busy) {
+        event.preventDefault()
+        onClose()
+      }
+      if (event.key !== 'Tab') return
+      const controls = event.currentTarget.querySelectorAll<HTMLElement>('button:enabled, select:enabled, input:enabled, a[href]')
+      const first = controls[0], last = controls[controls.length - 1]
+      if (event.shiftKey && event.target === first) { event.preventDefault(); last?.focus() }
+      if (!event.shiftKey && event.target === last) { event.preventDefault(); first?.focus() }
+    }} className="management-modal-shell node-edit-modal node-register-modal" role="dialog" aria-modal="true" aria-labelledby="nodeRegistrationTitle"><header className="node-edit-modal-head"><div><p className="eyebrow">{tx("Register hardware")}</p><h2 id="nodeRegistrationTitle">{tx("Connect a sensor node")}</h2><span>{tx("Assign this Node to the Area where it is installed.")}</span></div><button type="button" className="node-edit-close" onClick={onClose} aria-label="Close register node dialog"><i className="fa-solid fa-xmark" /></button></header>
     {areas.length ? <form className="node-edit-form node-register-modal-form" onSubmit={onSubmit}><label className="node-edit-field"><span>{tx("Area")}</span><select value={registration.areaId} onChange={(event) => onAreaChange(event.target.value)}>{areas.map((area) => <option value={area.id} key={area.id}>{area.name}</option>)}</select></label>{availableSections.length>0 && <label className="node-edit-field"><span>{tx("Growing group (optional)")}</span><select value={registration.sectionId} onChange={event=>onChange({...registration,sectionId:event.target.value})}><option value="">{tx("Whole Area")}</option>{availableSections.map(group=><option value={group.id} key={group.id}>{group.name}</option>)}</select></label>}<label className="node-edit-field field-wide"><span>DevEUI</span><input value={registration.devEui} onChange={(event) => onChange({ ...registration, devEui: normalizeDevEui(event.target.value) })} placeholder="70B3D57ED006ABCD" minLength={16} maxLength={16} pattern="[0-9A-Fa-f]{16}" required /></label>{error ? <p className="management-modal-error field-wide" role="alert">{error}</p> : null}<footer className="node-edit-footer field-wide"><button type="button" className="button-new secondary" onClick={onClose}>{tx("Cancel")}</button><button type="submit" className="button-new primary" disabled={busy || !registration.areaId}><i className={`fa-solid ${busy ? 'fa-spinner fa-spin' : 'fa-plus'}`} />{busy ? 'Registering…' :tx("Register node")}</button></footer></form> : <div className="node-register-empty"><p>{tx("Create an Area before registering a Node.")}</p><button type="button" className="button-new secondary" onClick={onClose}>{tx("Close")}</button></div>}
   </section></div></ModalPortal>
 }

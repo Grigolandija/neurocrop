@@ -1,7 +1,7 @@
 import { translateInterfaceText as tx } from '../../i18n'
 import { Component, useEffect, useMemo, useRef, useState, type ErrorInfo, type ReactNode } from 'react'
 import { useInterfaceLanguage } from '../../i18n'
-import { useLocation } from 'react-router'
+import { Link, useLocation } from 'react-router'
 import { neurocropApi } from '../../services/api/neurocropApi'
 import { ModalPortal } from '../../components/ModalPortal'
 import { getMetricDefinition } from '../../domain/metricRegistry'
@@ -16,6 +16,7 @@ import {
   type TrendDayNightSchedule,
 } from './sharedTrendChart'
 import '../../styles/trends-workspace.css'
+import '../../styles/node-data-links.css'
 
 // API records remain open because telemetry payloads can gain metrics independently.
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
@@ -671,7 +672,7 @@ function MultiMetricChart({ items, range, dayNightSchedule }: { items: MetricCha
     chart.setOption({
       animation: false,
       color: visibleItems.map((item) => item.color),
-      textStyle: { fontFamily: 'IBM Plex Sans, sans-serif', color: '#202522' },
+      textStyle: { fontFamily: 'Inter, sans-serif', color: '#202522' },
       grid: stacked
         ? visibleItems.map((_, index) => ({ left: 88, right: 36, top: `${10 + index * 29}%`, height: '21%' }))
         : { left: 88, right: 88, top: 58, bottom: 52 },
@@ -692,7 +693,7 @@ function MultiMetricChart({ items, range, dayNightSchedule }: { items: MetricCha
         borderColor: 'rgba(255, 255, 255, .22)',
         borderWidth: 1,
         padding: [10, 12],
-        textStyle: { color: '#fff', fontFamily: 'IBM Plex Sans, sans-serif', fontSize: 12 },
+        textStyle: { color: '#fff', fontFamily: 'Inter, sans-serif', fontSize: 12 },
         axisPointer: { type: 'cross', label: { backgroundColor: '#252b29', color: '#fff' } },
       },
       axisPointer: stacked ? { link: [{ xAxisIndex: 'all' }] } : undefined,
@@ -754,6 +755,13 @@ function MultiMetricChart({ items, range, dayNightSchedule }: { items: MetricCha
 }
 
 export default function TrendsWorkspace() {
+  const { search } = useLocation()
+  const focusedId = new URLSearchParams(search).get('node')?.toLowerCase() || ''
+  return <TrendWorkspaceView key={focusedId} focusedId={focusedId} />
+}
+
+function TrendWorkspaceView({ focusedId }: { focusedId: string }) {
+  const [inventoryLoaded, setInventoryLoaded] = useState(false)
   const location = useLocation()
   const { language } = useInterfaceLanguage()
   const lithuanian = language === 'lt'
@@ -770,14 +778,14 @@ export default function TrendsWorkspace() {
     Array.isArray(stored.secondaryMetricKeys) ? stored.secondaryMetricKeys.map(String).slice(0, 2) : [],
   )
   const [range, setRange] = useState<RangeKey>(['24h', '7d', '14d', '30d'].includes(stored.range) ? stored.range : '24h')
-  const [scope, setScope] = useState<TrendScope>(stored.scope === 'nodes' ? 'nodes' : 'section')
+  const [scope, setScope] = useState<TrendScope>(Boolean(focusedId) || stored.scope === 'nodes' ? 'nodes' : 'section')
   const [recentSectionIds, setRecentSectionIds] = useState<string[]>(Array.isArray(stored.recentSectionIds) ? stored.recentSectionIds.map(String).slice(0, 5) : [])
   const [compare, setCompare] = useState(false)
   const [comparisonIds, setComparisonIds] = useState<string[]>([])
   const [selectedNodeIds, setSelectedNodeIds] = useState<string[]>(
-    Array.isArray(stored.selectedNodeIds) ? stored.selectedNodeIds.map(String).slice(0, 5) : [],
+    focusedId ? [focusedId] : Array.isArray(stored.selectedNodeIds) ? stored.selectedNodeIds.map(String).slice(0, 5) : [],
   )
-  const [showSectionAggregate, setShowSectionAggregate] = useState(stored.showSectionAggregate !== false)
+  const [showSectionAggregate, setShowSectionAggregate] = useState(!focusedId && stored.showSectionAggregate !== false)
   const nodeSelectRef = useRef<HTMLDetailsElement>(null)
   const [nodeMenuOpen, setNodeMenuOpen] = useState(false)
   const [trendNodeMap, setTrendNodeMap] = useState<TrendNodeMapState>({ areaId: '', status: 'empty', configured: false, ratio: 1.8, nodes: [], objects: [], error: '' })
@@ -805,7 +813,8 @@ export default function TrendsWorkspace() {
   const [exportBusy, setExportBusy] = useState(false)
   const [exportError, setExportError] = useState('')
 
-  const selectedSection = sections.find((section) => section.id === sectionId)
+  const focusedNode = focusedId ? nodes.find(node => node.devEui === focusedId) : undefined
+  const selectedSection = focusedId ? sections.find(section => section.id === focusedNode?.sectionId) : sections.find((section) => section.id === sectionId)
     || sections.find((section) => section.areaId === areaId)
     || sections[0]
   const selectedMetric = metrics.find((metric) => metric.key === metricKey) || metrics[0]
@@ -828,6 +837,7 @@ export default function TrendsWorkspace() {
     [selectedSection?.id, trendNodeMap.nodes],
   )
   const sectionNodeKey = sectionNodes.map((node) => node.devEui).join(',')
+  const contextRetry = focusedId && !inventoryLoaded ? refreshToken : 0
   const availableMetrics = metrics.filter((metric) => selectedSection?.available.has(metric.key))
   const exportAvailableMetricKeys = useMemo(() => {
     const available = new Set<string>()
@@ -930,12 +940,15 @@ export default function TrendsWorkspace() {
         const nextSections = sectionList(dashboardPayload, areaPayload, sectionPayload)
         const nextProfiles = arrays(profilePayload, ['profiles', 'items'])
         const nodePayload = nodeResult.status === 'fulfilled' ? nodeResult.value as JsonRecord : {}
+        if (focusedId && nodeResult.status === 'rejected') throw nodeResult.reason
         const nextNodes=nodeList(nodePayload)
         const assignedScopes=new Set(nextNodes.map(node=>node.sectionId))
         // Newly provisioned Area scopes can be empty while an optional group holds the Nodes.
         // Prefer an assigned scope for automatic selection; explicit selections still win.
         const preferredSections=[...nextSections].sort((left,right)=>Number(assignedScopes.has(right.id))-Number(assignedScopes.has(left.id)))
-        applyWorkspaceContext(preferredSections, nextProfiles)
+        applyWorkspaceContext(preferredSections, nextProfiles, '', nextNodes.find(node => node.devEui === focusedId)?.sectionId)
+        setInventoryLoaded(true)
+        setError('')
         setNodes(nextNodes)
       } catch (reason) {
         if (!active) return
@@ -951,7 +964,7 @@ export default function TrendsWorkspace() {
     // request is ignored after cleanup, so a recovery cannot get lost while an
     // older request is still settling.
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [dashboardState.connected])
+  }, [dashboardState.connected, contextRetry, focusedId])
 
   useEffect(() => {
     if (!exportOpen || !selectedSection) return
@@ -959,7 +972,7 @@ export default function TrendsWorkspace() {
     neurocropApi.getGreenhouseMap(selectedSection.areaId).then((payload) => {
       if (!active) return
       const normalized = normalizeExportMap(payload as JsonRecord)
-      const initialNodeIds = normalized.nodes.filter((node) => node.sectionId === selectedSection.id).map((node) => node.devEui)
+      const initialNodeIds = normalized.nodes.filter((node) => focusedId ? node.devEui === focusedId : node.sectionId === selectedSection.id).map((node) => node.devEui)
       const initialMetrics = new Set<string>()
       normalized.nodes.filter((node) => initialNodeIds.includes(node.devEui)).forEach((node) => node.metrics.forEach((key) => initialMetrics.add(key)))
       setExportMap({ ...normalized, status: 'ready', error: '' })
@@ -972,9 +985,10 @@ export default function TrendsWorkspace() {
       setExportMetricKeys([])
     })
     return () => { active = false }
-  }, [exportOpen, selectedSection])
+  }, [exportOpen, selectedSection, focusedId])
 
   useEffect(() => {
+    if (focusedId) return
     const nextAreaId = dashboardState.context.areaId
     const nextSectionId = dashboardState.context.sectionId
     if (!nextAreaId && !nextSectionId) return
@@ -983,13 +997,13 @@ export default function TrendsWorkspace() {
       setAreaId((current) => current === next.areaId ? current : next.areaId)
       setSectionId((current) => current === next.sectionId ? current : next.sectionId)
     })
-  }, [dashboardState.context.areaId, dashboardState.context.sectionId, sections])
+  }, [dashboardState.context.areaId, dashboardState.context.sectionId, sections, focusedId])
 
   useEffect(() => {
-    if (location.pathname === '/history' && (areaId || sectionId)) {
+    if (!focusedId && location.pathname === '/history' && (areaId || sectionId)) {
       setDashboardContext({ areaId, sectionId })
     }
-  }, [areaId, location.pathname, sectionId])
+  }, [areaId, location.pathname, sectionId, focusedId])
 
   useEffect(() => {
     if (!sections.length) return
@@ -1004,14 +1018,14 @@ export default function TrendsWorkspace() {
 
   useEffect(() => {
     const intent = dashboardState.trendIntent
-    if (!intent) return
+    if (focusedId || !intent) return
     queueMicrotask(() => {
       if (intent.areaId) setAreaId(String(intent.areaId))
       if (intent.sectionId) setSectionId(String(intent.sectionId))
       if (intent.metricKey) setMetricKey(String(intent.metricKey))
       consumeTrendIntent()
     })
-  }, [dashboardState.trendIntent])
+  }, [dashboardState.trendIntent, focusedId])
 
   useEffect(() => {
     if (!selectedSection) {
@@ -1038,7 +1052,7 @@ export default function TrendsWorkspace() {
       setAnalytics(null)
     })
     const historiesPromise = Promise.all(
-      requestedMetricKeys.map((key) => neurocropApi.getHistory({
+      (focusedId ? [] : requestedMetricKeys).map((key) => neurocropApi.getHistory({
         sectionId: selectedSection.id,
         metric: key,
         from: from.toISOString(),
@@ -1089,19 +1103,23 @@ export default function TrendsWorkspace() {
   }, [compare, metricKey, metricSelectionKey, range, refreshToken, scope, selectedSection])
 
   useEffect(() => {
-    if (!selectedSection) return
-    localStorage.setItem(storageKey, JSON.stringify({
-      areaId: selectedSection.areaId,
-      sectionId: selectedSection.id,
-      metricKey,
-      range,
-      scope,
-      recentSectionIds,
-      secondaryMetricKeys,
-      selectedNodeIds,
-      showSectionAggregate,
-    }))
-  }, [metricKey, range, recentSectionIds, scope, secondaryMetricKeys, selectedNodeIds, selectedSection, showSectionAggregate])
+    if (focusedId || !selectedSection) return
+    try {
+      localStorage.setItem(storageKey, JSON.stringify({
+        areaId: selectedSection.areaId,
+        sectionId: selectedSection.id,
+        metricKey,
+        range,
+        scope,
+        recentSectionIds,
+        secondaryMetricKeys,
+        selectedNodeIds,
+        showSectionAggregate,
+      }))
+    } catch {
+      // A full or disabled browser store must not interrupt the active chart.
+    }
+  }, [metricKey, range, recentSectionIds, scope, secondaryMetricKeys, selectedNodeIds, selectedSection, showSectionAggregate, focusedId])
 
   useEffect(() => {
     if (!compare || !selectedSection || comparisonIds.length < 2) {
@@ -1173,6 +1191,7 @@ export default function TrendsWorkspace() {
       })
       return
     }
+    if (focusedId) return
     const eligibleIds = sectionNodes.map((node) => node.devEui)
     queueMicrotask(() => {
       setCompare(false)
@@ -1279,7 +1298,7 @@ export default function TrendsWorkspace() {
   const coveragePct = expectedMinutes ? Math.min(100, Math.round(coveredMinutes / expectedMinutes * 100)) : null
   const showSingleSectionAnalysis = scope === 'section' && !compare && activeMetricKeys.length === 1
   const showMeasuredConclusion = showSingleSectionAnalysis && Boolean(target) && points.length >= 6 && coveragePct !== null && coveragePct >= 50
-  const events = Array.isArray(analytics?.events) ? analytics.events.slice(-6).reverse() : []
+  const events = Array.isArray(analytics?.events) ? analytics.events.filter((event: JsonRecord) => !focusedId || text(event.devEui || event.dev_eui).toLowerCase() === focusedId).slice(-6).reverse() : []
   const reportingModes = reportingModeRecords(analytics)
   const selectedModeNodes = sectionNodes.filter((node) => selectedNodeIds.includes(node.devEui)).slice(0, 5)
   const reportingModeFrom = text(analytics?.from)
@@ -1477,17 +1496,28 @@ export default function TrendsWorkspace() {
     }
   }
 
-  return <main className="nc-trends-page" aria-busy={chartStatus === 'loading'}>
+  if (focusedId && !selectedSection) return <main className="nc-trends-page" data-focused-node={focusedId}>
+    <h1>{tx('Trends')}</h1>
+    <p role="status">{error || tx(inventoryLoaded ? 'Node or assigned area unavailable' : 'Loading…')}</p>
+    <div className="nc-trends-head-actions">
+      <Link to="/history" className="nc-node-data-reset">{tx('All trends')}</Link>
+      {error && <button type="button" onClick={() => setRefreshToken(value => value + 1)}>{tx('Try again')}</button>}
+    </div>
+  </main>
+
+  return <main className="nc-trends-page" data-focused-node={focusedId || undefined} aria-busy={chartStatus === 'loading'}>
     <header className="nc-trends-head">
-      <div><p>{tx("Historical intelligence")}</p><h1>{tx("Trends")}</h1><span>{tx("See what changed, how long conditions stayed outside target, and whether intervention is working.")}</span></div>
+      <div><p>{tx(focusedId ? 'Trends' : 'Historical intelligence')}</p><h1>{focusedNode?.name || tx('Trends')}</h1>
+        <span>{focusedId && selectedSection ? [...new Set([selectedSection.areaName, selectedSection.name])].join(' · ') : tx('See what changed, how long conditions stayed outside target, and whether intervention is working.')}</span></div>
       <div className="nc-trends-head-actions">
+        {focusedId && <Link to="/history" className="nc-node-data-reset">{tx("All trends")}</Link>}
         <button type="button" onClick={() => setRefreshToken((value) => value + 1)}><i className="fa-solid fa-rotate" />{tx("Refresh")}</button>
         <button type="button" className="primary" onClick={openExport} disabled={!selectedSection}><i className="fa-solid fa-download" />{tx("Export CSV")}</button>
       </div>
     </header>
 
-    <section className="nc-trends-context">
-      <label>
+    <section className={"nc-trends-context" + (focusedId ? " nc-focused-period" : "")}>
+      {!focusedId && <><label>
         <span>{tx("Area")}</span>
         {areas.length
           ? <select
@@ -1510,9 +1540,9 @@ export default function TrendsWorkspace() {
               {displayedAreaSections.map((section) => <option value={section.id} key={section.id}>{section.name}</option>)}
             </select>
           : <span className="nc-trends-select-skeleton" aria-label={tx("Preparing Section selection")} />}
-      </label>
+      </label></>}
       <div className="nc-trends-range" role="group" aria-label={tx("Trend period")}>{(Object.keys(rangeConfig) as RangeKey[]).map((key) => <button type="button" className={range === key ? 'active' : ''} onClick={() => setRange(key)} key={key}>{key}</button>)}</div>
-      <details className="nc-trends-node-select" ref={nodeSelectRef} onToggle={(event) => setNodeMenuOpen(event.currentTarget.open)}>
+      {!focusedId && <><details className="nc-trends-node-select" ref={nodeSelectRef} onToggle={(event) => setNodeMenuOpen(event.currentTarget.open)}>
         <summary>
           <span><small>{tx("Displayed data")}</small><strong>{selectedNodeIds.length ? showSectionAggregate ? `${tx("Area / group")} + ${selectedNodeIds.length} ${tx("Nodes")}` : `${selectedNodeIds.length} ${tx("Nodes")}` : tx("Section only")}</strong></span>
           <i className="fa-solid fa-chevron-down" />
@@ -1556,13 +1586,13 @@ export default function TrendsWorkspace() {
           </div>
         </div>
       </details>
-      <button type="button" className={`nc-trends-compare-toggle ${compare ? 'active' : ''}`} onClick={() => { clearNodes(); setCompare((value) => !value) }}><i className="fa-solid fa-code-compare" />{tx("Compare Sections")}</button>
+      <button type="button" className={`nc-trends-compare-toggle ${compare ? 'active' : ''}`} onClick={() => { clearNodes(); setCompare((value) => !value) }}><i className="fa-solid fa-code-compare" />{tx("Compare Sections")}</button></>}
     </section>
     {scope === 'nodes' && nodeHistoryError ? <p className="nc-trends-node-error" role="alert"><i className="fa-solid fa-triangle-exclamation" />{nodeHistoryError}</p> : null}
 
     <section className="nc-trends-metric-controls">
       <div className="nc-trends-metric-presets">
-        <span>{scope === 'nodes' ?tx("Select one parameter to compare between nodes") : compare ?tx("Select one parameter for comparison") : `Select up to 3 parameters · ${activeMetricKeys.length}/3 selected`}</span>
+        <span>{focusedId ? tx('Metric') : scope === 'nodes' ?tx("Select one parameter to compare between nodes") : compare ?tx("Select one parameter for comparison") : `Select up to 3 parameters · ${activeMetricKeys.length}/3 selected`}</span>
         {scope === 'section' && !compare ? <div>
           <button type="button" onClick={() => applyMetricPreset(['airTemp', 'humidity', 'vpd'])}>{tx("Climate")}</button>
           <button type="button" onClick={() => applyMetricPreset(['soilMoisture', 'ec', 'ph'])}>{tx("Root zone")}</button>
@@ -1574,7 +1604,7 @@ export default function TrendsWorkspace() {
         const selectionLimitReached = scope === 'section' && !compare && !selected && activeMetricKeys.length >= 3
         return <button type="button" data-active={selected} aria-pressed={selected} disabled={selectionLimitReached} title={selectionLimitReached ? 'Remove a selected parameter before adding another.' : undefined} onClick={() => toggleMetric(metric.key)} key={metric.key}>
           <i className={`fa-solid ${metric.icon}`} />
-          <span>{metric.short}</span>
+          <span>{tx(metric.short)}</span>
           {selected ? <b>{selectedIndex + 1}</b> : null}
         </button>
       })}</nav>
@@ -1590,7 +1620,7 @@ export default function TrendsWorkspace() {
 
     <section className="nc-trends-main">
       <article className="nc-trends-chart-card">
-        <header><div><p>{scope === 'nodes' ?tx("Node comparison") : compare ?tx("Section comparison") : activeMetricKeys.length > 1 ?tx("Combined measured history") :tx("Measured history")}</p><h2>{scope === 'nodes' || compare || activeMetricKeys.length === 1 ? selectedMetric.label : activeMetricKeys.map((key) => metrics.find((metric) => metric.key === key)?.short).filter(Boolean).join(' · ')}</h2><span>{selectedSection?.areaName} · {scope === 'nodes' ? showSectionAggregate ? `${selectedSection?.name} · ${selectedAggregationKey === 'section peak' ? tx('Section peak') : tx('Section average')} + ${selectedNodeIds.length} ${tx('Nodes')}` : `${selectedNodeIds.length} ${tx('Nodes')}` : compare ? `${comparisonIds.length} ${tx('Sections')} · ${tx('one parameter')}` : selectedSection?.name}</span></div><span className="nc-trends-updated">{chartStatus === 'loading' ?tx("Loading…") : updatedAt ? `Updated ${updatedAt.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })}` :tx("Not updated")}</span></header>
+        <header><div><p>{focusedId ? tx('Measured history') : scope === 'nodes' ?tx("Node comparison") : compare ?tx("Section comparison") : activeMetricKeys.length > 1 ?tx("Combined measured history") :tx("Measured history")}</p><h2>{scope === 'nodes' || compare || activeMetricKeys.length === 1 ? tx(selectedMetric.label) : activeMetricKeys.map((key) => metrics.find((metric) => metric.key === key)?.short).filter(Boolean).join(' · ')}</h2><span>{selectedSection?.areaName} · {focusedNode ? focusedNode.name : scope === 'nodes' ? showSectionAggregate ? `${selectedSection?.name} · ${selectedAggregationKey === 'section peak' ? tx('Section peak') : tx('Section average')} + ${selectedNodeIds.length} ${tx('Nodes')}` : `${selectedNodeIds.length} ${tx('Nodes')}` : compare ? `${comparisonIds.length} ${tx('Sections')} · ${tx('one parameter')}` : selectedSection?.name}</span></div><span className="nc-trends-updated">{chartStatus === 'loading' ?tx("Loading…") : updatedAt ? `${lithuanian ? 'Atnaujinta' : 'Updated'} ${updatedAt.toLocaleTimeString(locale, { hour: '2-digit', minute: '2-digit' })}` :tx("Not updated")}</span></header>
         {showMeasuredConclusion ? <div className="nc-trends-chart-conclusion" data-tone={summary.tone}>
           <span>{tx("Measured conclusion")}</span>
           <strong>{summary.title}</strong>

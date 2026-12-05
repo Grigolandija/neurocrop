@@ -1,0 +1,110 @@
+.designer-app .nc-node-data-links {
+  display: inline-grid;
+  inline-size: max-content;
+  grid-template-columns: repeat(2, 1fr);
+  gap: .375rem;
+  vertical-align: middle;
+}
+.designer-app .nc-node-data-links a,
+.designer-app .nc-node-data-reset {
+  box-sizing: border-box;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: .375rem;
+  min-height: 2.25rem;
+  padding: .375rem .625rem;
+  border: 1px solid var(--color-border);
+  border-radius: var(--radius-control);
+  background: var(--color-surface);
+  color: var(--color-text-secondary);
+  font: inherit;
+  font-size: var(--type-body-sm);
+  line-height: 1.2;
+  text-decoration: none;
+  white-space: nowrap;
+}
+.designer-app :is(.nc-node-data-links a, .nc-node-data-reset):hover {
+  color: var(--color-text);
+  background: var(--color-surface-subtle);
+}
+.designer-app :is(.nc-node-data-links a, .nc-node-data-reset):focus-visible {
+  outline: 2px solid var(--color-focus);
+  outline-offset: 2px;
+}
+.designer-app .nc-focused-measurements {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 12rem), 1fr));
+  gap: 1rem;
+}
+.designer-app .nc-focused-measurements article {
+  display: grid;
+  align-content: start;
+  gap: .5rem;
+  padding: 1rem;
+  border: 1px solid var(--color-border);
+  border-radius: var(--radius-control);
+  background: var(--color-surface);
+}
+.nc-focused-measurements article strong { font-size: 1.5rem; }
+.nc-focused-measurements article small { color: var(--color-text-secondary); }
+.designer-app .nc-trends-context.nc-focused-period { display: flex; flex-wrap: wrap; align-items: center; }
+.designer-app .nc-focused-period .nc-trends-range { height: auto; }
+.designer-app .nc-focused-period .nc-trends-range button { min-height: 2rem; }
+@media (max-width: 700px) {
+  .designer-app .nc-trends-page[data-focused-node] .nc-trends-head > div { width: 100%; min-width: 0; }
+  .designer-app .nc-trends-page[data-focused-node] .nc-trends-head-actions {
+    display: grid;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+  .designer-app .nc-trends-page[data-focused-node] .nc-trends-head-actions .primary { grid-column: 1 / -1; }
+  .designer-app .nc-trends-page[data-focused-node] .nc-trends-metrics {
+    flex-wrap: wrap;
+    overflow: visible;
+  }
+  .designer-app .nc-trends-page[data-focused-node] .nc-trends-metrics button { justify-content: center; }
+}
+.designer-app #nodesManagementSection .nc-node-table :is(.nc-node-sensor-setup-button, .nc-node-data-links a) {
+  box-sizing: border-box;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: .375rem;
+  min-height: var(--control-height-md);
+  padding: .375rem .625rem;
+  border: 1px solid var(--color-border);
+  border-radius: var(--radius-control);
+  color: var(--color-text);
+  font-family: var(--font-ui);
+  font-size: var(--type-body) !important;
+  font-weight: var(--weight-medium) !important;
+  line-height: 1.2;
+  letter-spacing: normal;
+}
+.designer-app #nodesManagementSection .nc-node-table :is(.nc-node-sensor-setup-button, .nc-node-data-links a):hover {
+  background: var(--color-surface-subtle);
+  border-color: var(--color-border-strong);
+}
+.designer-app [data-focused-node] :is(.nc-trends-head-actions, .nc-readings-actions) {
+  align-items: stretch;
+  flex-wrap: wrap;
+}
+.designer-app [data-focused-node] :is(.nc-node-data-reset, .nc-readings-actions button, .nc-trends-head-actions button) {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-height: var(--control-height-md);
+  margin: 0;
+}
+@container (max-width: 64rem) {
+  .designer-app #nodesManagementSection .nc-monitor-page .nc-node-table td.nc-node-data-cell {
+    grid-row: 5;
+    grid-column: 1 / -1;
+    justify-self: stretch;
+  }
+  .designer-app .nc-node-data-cell .nc-node-data-links { display: grid; inline-size: auto; grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  .designer-app #nodesManagementSection .nc-monitor-page .nc-node-table td:has(> .nc-node-sensor-setup-button) { grid-column: 1 / -1; }
+  .designer-app #nodesManagementSection .nc-node-table .nc-node-sensor-setup-button { width: 100%; }
+  /* Keep the actions in each narrow card easy to press at the compact scale. */
+  .designer-app #nodesManagementSection .nc-node-table :is(.nc-node-sensor-setup-button, .nc-node-data-links a) { min-height: 3.4375rem; }
+}
