@@ -1,6 +1,7 @@
 import { translateInterfaceText as tx } from '../i18n'
 import { useAuth } from '@clerk/react'
-import { useEffect, useRef, useState, type FormEvent } from 'react'
+import { mobileWorkspaceViewport } from '../state/mobileWorkspace'
+import { useCallback, useEffect, useRef, useState, type FormEvent } from 'react'
 import ClerkLoginScreen from '../components/ClerkLoginScreen'
 import { AuthLayout, BackToSignIn } from '../features/auth/AuthLayout'
 import { neurocropApi } from '../services/api/neurocropApi'
@@ -25,7 +26,27 @@ const statusCopy: Record<Exclude<Invitation['status'], 'pending'>, { title: stri
   error: { title: 'Invitation could not be checked', description: 'NeuroCrop could not reach the service. Check your connection and try again.', icon: 'fa-cloud-arrow-down' },
 }
 
+function useInviteCompletion() {
+  const [complete, setComplete] = useState(false)
+  const finish = useCallback(() => {
+    if (mobileWorkspaceViewport.matches) setComplete(true)
+    else window.location.assign('/')
+  }, [])
+  return { complete, finish }
+}
+
+function InvitationAccepted() {
+  const { language } = useInterfaceLanguage()
+  const lt = language === 'lt'
+  return <AuthLayout eyebrow="Team invitation" title="NeuroCrop" description="" panelTitleId="acceptInviteTitle"
+    panelTitle={lt ? 'Kvietimas priimtas' : 'Invitation accepted'}
+    panelDescription={lt ? 'Prisijunkite prie NeuroCrop kompiuteryje, kad atidarytumėte savo ūkį.' : 'Sign in to NeuroCrop on your computer to open your farm.'}>
+    <span aria-hidden="true" className="fa-solid fa-circle-check text-pine" />
+  </AuthLayout>
+}
+
 function ClerkAcceptInvitePage() {
+  const { complete, finish } = useInviteCompletion()
   const { language, t } = useInterfaceLanguage()
   const params = new URLSearchParams(window.location.search)
   const token = params.get('token') || ''
@@ -58,7 +79,7 @@ function ClerkAcceptInvitePage() {
     let active = true
     void neurocropApi.acceptInvitation({ token })
       .then(() => {
-        if (active) window.location.assign('/')
+        if (active) finish()
       })
       .catch((reason) => {
         if (!active) return
@@ -66,7 +87,7 @@ function ClerkAcceptInvitePage() {
         acceptanceStarted.current = false
       })
     return () => { active = false }
-  }, [invitation.status, isLoaded, isSignedIn, t, token])
+  }, [finish, invitation.status, isLoaded, isSignedIn, t, token])
 
   if (invitation.status === 'pending' && isLoaded && !isSignedIn) {
     return (
@@ -80,6 +101,7 @@ function ClerkAcceptInvitePage() {
     )
   }
 
+  if (complete) return <InvitationAccepted />
   const inactiveCopy = invitation.status === 'pending' ? null : statusCopy[invitation.status]
   const title = invitation.status === 'pending'
     ? error
@@ -123,6 +145,7 @@ function ClerkAcceptInvitePage() {
 }
 
 function LegacyAcceptInvitePage() {
+  const { complete, finish } = useInviteCompletion()
   const { language, t } = useInterfaceLanguage()
   const token = new URLSearchParams(window.location.search).get('token') || ''
   const [invitation, setInvitation] = useState<Invitation>({ status: token ? 'loading' : 'invalid' })
@@ -157,7 +180,7 @@ function LegacyAcceptInvitePage() {
     setError('')
     try {
       await neurocropApi.acceptInvitation({ token, name, password })
-      window.location.assign('/')
+      finish()
     } catch (reason) {
       try {
         const response = await neurocropApi.getInvitationStatus(token) as { invitation?: Invitation }
@@ -174,6 +197,7 @@ function LegacyAcceptInvitePage() {
     }
   }
 
+  if (complete) return <InvitationAccepted />
   const inactiveCopy = invitation.status === 'pending' ? null : statusCopy[invitation.status]
   const panelTitle = invitation.status === 'pending'
     ? `${t('Join')} ${invitation.organizationName || t('organization')}`

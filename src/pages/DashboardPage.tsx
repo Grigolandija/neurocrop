@@ -1,5 +1,6 @@
 import { Component, Suspense, useDeferredValue, useEffect, useLayoutEffect, useRef, type ComponentType, type ErrorInfo, type ReactNode } from 'react'
 import { Navigate, useLocation } from 'react-router'
+import { WorkspaceRole } from '../state/workspaceRole'
 import DashboardShell, { type DashboardUser } from '../components/DashboardShell'
 import { getInterfaceLanguage, useInterfaceLanguage } from '../i18n'
 import { invalidateRequestCache } from '../services/api/client'
@@ -372,11 +373,13 @@ export default function DashboardPage({ user, onSignedOut }: DashboardPageProps)
         onSignedOut()
       }
     }}>
-      <Workspaces
-        pathname={deferredPathname}
-        includeAdmin={user.isPlatformAdmin === true}
-        routePending={deferredPathname !== location.pathname}
-      />
+      <WorkspaceRole.Provider value={user.role || ''}>
+        <Workspaces
+          pathname={deferredPathname}
+          includeAdmin={user.isPlatformAdmin === true}
+          routePending={deferredPathname !== location.pathname}
+        />
+      </WorkspaceRole.Provider>
     </DashboardShell>
   )
 }
