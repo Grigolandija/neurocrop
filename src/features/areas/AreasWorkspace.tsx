@@ -2,6 +2,7 @@ import { translateInterfaceText as tx } from '../../i18n'
 import { WorkspaceRole } from '../../state/workspaceRole'
 import { useContext, useEffect, useMemo, useState } from 'react'
 import { useLocation, useNavigate } from 'react-router'
+import AreaGroupActions from './AreaGroupActions'
 import { ModalPortal } from '../../components/ModalPortal'
 import { StructureHeader, StructureSummary, StructureFooter } from '../../components/StructureWorkspace'
 import { neurocropApi } from '../../services/api/neurocropApi'
@@ -125,6 +126,7 @@ export default function AreasWorkspace() {
   const [status, setStatus] = useState<'loading' | 'ready' | 'error'>('loading')
   const [error, setError] = useState('')
   const [feedback, setFeedback] = useState<Feedback>(null)
+  const [groupAreaId, setGroupAreaId] = useState<string | null>(null)
   const [modalError, setModalError] = useState('')
   const [refreshToken, setRefreshToken] = useState(0)
   const [query, setQuery] = useState('')
@@ -163,8 +165,8 @@ export default function AreasWorkspace() {
           const management = managementMap.get(id) || {}
           const dashboard = dashboardMap.get(id) || {}
           const dashboardSections = asArray(dashboard, ['zones', 'sections'])
-          const managedSections = sections.filter((section) => sectionAreaId(section) === id && section.is_area_default!==true)
-          const areaSections = managedSections.length ? managedSections : dashboardSections
+          const managedSections = sections.filter((section) => sectionAreaId(section) === id && section.is_area_default!==true && section.isAreaDefault!==true)
+          const areaSections = sectionsResult.status === 'fulfilled' ? managedSections : dashboardSections.filter(group => !group.is_area_default && !group.isAreaDefault)
           const sectionIds = new Set(areaSections.map(sectionId).filter(Boolean))
           const areaNodes = nodes.filter((node) => nodeAreaId(node) === id || sectionIds.has(nodeSectionId(node)))
           const sectionCount = Number(management.sections ?? management.sectionCount ?? managedSections.length) || 0
@@ -253,7 +255,8 @@ export default function AreasWorkspace() {
   }
 
   function addSection(area: AreaRow) {
-    navigate(`/sections?area=${encodeURIComponent(area.id)}&create=1`)
+    setMenuId(null)
+    setGroupAreaId(area.id)
   }
 
 
@@ -293,7 +296,7 @@ export default function AreasWorkspace() {
               <i className={`fa-solid fa-chevron-${expandedId === area.id ? 'up' : 'down'}`} />
             </button>
             <span className="nc-area-kind">{area.kind}</span>
-            <span className="nc-area-coverage"><strong>{area.sectionCount} {tx("groups")}</strong><small>{area.nodeCount} {tx("nodes ·")} {area.reportingCount} {tx("reporting")}</small></span>
+            <span className="nc-area-coverage">{canEdit ? <button className="nc-area-group-button" type="button" aria-expanded={groupAreaId===area.id} aria-label={`${tx("Growing groups")} · ${area.name}`} onClick={() => setGroupAreaId(current => current===area.id ? null : area.id)}><i className="fa-solid fa-layer-group" aria-hidden="true" /> {tx("Growing groups")} · {area.sectionCount}</button> : <strong>{area.sectionCount} {tx("groups")}</strong>}<small>{area.nodeCount} {tx("nodes ·")} {area.reportingCount} {tx("reporting")}</small></span>
             <span className="nc-area-health">{area.score !== null ? <b>{area.score}</b> : <b>—</b>}<i data-health={area.health}>{healthCopy(area.health)}</i></span>
             <div className="nc-area-map-state" data-state={area.mapConfigured ? 'active' : 'setup'}>
               <span><i />{area.mapConfigured ? tx("Active") : tx("Setup required")}</span>
@@ -312,11 +315,20 @@ export default function AreasWorkspace() {
               </div> : null}
             </div>
           </div>
+          {canEdit && groupAreaId === area.id && <section className="nc-area-group-panel" aria-label={`${tx("Growing groups")} · ${area.name}`}>
+            <h3>{area.name} · {tx('Growing groups')}</h3>
+            {area.sections.length > 0 && <p>{area.sections.map(group => group.name).join(', ')}</p>}
+            <AreaGroupActions area={area} onAssigned={() => setRefreshToken(value => value + 1)} onCreate={async name => {
+              await neurocropApi.createSection({ areaId: area.id, name })
+              setRefreshToken(value => value + 1)
+              return true
+            }} />
+          </section>}
           {expandedId === area.id ? <div className="nc-area-detail">
             <div><p>{tx("Environment")}</p><strong>{area.kind}</strong><span>{area.location ||tx("No location details added")}</span></div>
             <div><p>{tx("Coverage")}</p><strong>{area.sectionCount} {tx("groups ·")} {area.nodeCount} {tx("nodes")}</strong><span>{area.nodeCount ? `${area.reportingCount} of ${area.nodeCount} nodes currently reporting` :tx("No hardware assigned yet")}</span></div>
             <div><p>{tx("Health")}</p><strong>{healthCopy(area.health)}{area.score !== null ? ` · ${area.score}/100` : ''}</strong><span>{area.health === 'stable' ?tx("All available signals are within expected state.") : area.health === 'unconfigured' ?tx("Assign Nodes and a crop profile to begin monitoring.") :tx("Review the Area profile and reporting hardware.")}</span></div>
-            <nav>{canEdit && <button type="button" onClick={() => addSection(area)}><i className="fa-solid fa-plus" />{tx("Add growing group")}</button>}{greenhouseMapBeta ? <button type="button" onClick={() => navigate(`/farm-plan?area=${encodeURIComponent(area.id)}&layout=1`)}><i className="fa-solid fa-draw-polygon" />{tx("Open Area Map")}</button> : null}{canEdit && <button type="button" onClick={() => navigate(`/farm-plan?cultivation=1&area=${encodeURIComponent(area.id)}`)}><i className="fa-solid fa-layer-group" />{tx("Growing groups")}</button>}{canEdit && <button type="button" onClick={() => openEdit(area)}><i className="fa-solid fa-pen" />{tx("Edit area")}</button>}</nav>
+            <nav>{canEdit && <button type="button" onClick={() => addSection(area)}><i className="fa-solid fa-plus" />{tx("Add growing group")}</button>}{greenhouseMapBeta ? <button type="button" onClick={() => navigate(`/farm-plan?area=${encodeURIComponent(area.id)}&layout=1`)}><i className="fa-solid fa-draw-polygon" />{tx("Open Area Map")}</button> : null}{canEdit && <button type="button" onClick={() => openEdit(area)}><i className="fa-solid fa-pen" />{tx("Edit area")}</button>}</nav>
           </div> : null}
         </article>)}
       </div> : null}
