@@ -10,8 +10,6 @@ import SoonBadge from '../../components/SoonBadge'
 
 type SettingsSection = 'workspace' | 'team' | 'notifications' | 'security' | 'audit'
 type User = { id: string; email: string; name: string; role: string; organizationName: string; isPlatformAdmin: boolean }
-type Member = { id: string; email: string; name: string; role: string; joinedAt?: string }
-type Invitation = { id: string; email: string; role: string; expiresAt?: string; createdAt?: string }
 type Session = { id: string; current: boolean; createdAt?: string; lastSeenAt?: string; expiresAt?: string }
 type AuditEvent = { id: string; time: string; category: 'access' | 'configuration' | 'security'; actor: string; action: string; detail: string }
 type Preferences = {
@@ -107,8 +105,6 @@ export default function SettingsWorkspace({ initialSection = 'workspace' }: { in
   const navigate = useNavigate()
   const [section, setSection] = useState<SettingsSection>(initialSection)
   const [user, setUser] = useState<User | null>(null)
-  const [members, setMembers] = useState<Member[]>([])
-  const [invitations, setInvitations] = useState<Invitation[]>([])
   const [sessions, setSessions] = useState<Session[]>([])
   const [sessionsAvailable, setSessionsAvailable] = useState(true)
   const [emailConfigured, setEmailConfigured] = useState(true)
@@ -116,8 +112,6 @@ export default function SettingsWorkspace({ initialSection = 'workspace' }: { in
   const [feedback, setFeedback] = useState<{ tone: 'success' | 'warning'; text: string } | null>(null)
   const [saved, setSaved] = useState(readPreferences)
   const [draft, setDraft] = useState(readPreferences)
-  const [inviteEmail, setInviteEmail] = useState('')
-  const [inviteRole, setInviteRole] = useState('grower')
   const [busyKey, setBusyKey] = useState('')
   const [passwords, setPasswords] = useState({ current: '', next: '', confirm: '' })
   const [auditEvents, setAuditEvents] = useState(readAudit)
@@ -137,9 +131,9 @@ export default function SettingsWorkspace({ initialSection = 'workspace' }: { in
     async function load() {
       setLoading(true)
       try {
-        const [userResponse, teamResponse, notificationResponse] = await Promise.all([
-          neurocropApi.getCurrentUser(), neurocropApi.getTeam(), neurocropApi.getNotificationPreferences(),
-        ]) as [Record<string, unknown>, Record<string, unknown>, NotificationPreferencesResponse]
+        const [userResponse, notificationResponse] = await Promise.all([
+          neurocropApi.getCurrentUser(), neurocropApi.getNotificationPreferences(),
+        ]) as [Record<string, unknown>, NotificationPreferencesResponse]
         if (cancelled) return
         const nextUser = (userResponse.user || {}) as User
         const nextPreferences = {
@@ -152,7 +146,6 @@ export default function SettingsWorkspace({ initialSection = 'workspace' }: { in
         setUser(nextUser)
         setSaved(nextPreferences)
         setDraft(nextPreferences)
-        setMembers(Array.isArray(teamResponse.members) ? teamResponse.members as Member[] : [])
         try {
           const sessionResponse = await neurocropApi.getSessions() as Record<string, unknown>
           if (!cancelled) {
@@ -164,10 +157,6 @@ export default function SettingsWorkspace({ initialSection = 'workspace' }: { in
             setSessions([])
             setSessionsAvailable(false)
           }
-        }
-        if (nextUser.role === 'owner' || nextUser.role === 'admin') {
-          const invitationResponse = await neurocropApi.getInvitations() as Record<string, unknown>
-          if (!cancelled) setInvitations(Array.isArray(invitationResponse.invitations) ? invitationResponse.invitations as Invitation[] : [])
         }
       } catch (reason) {
         if (!cancelled) setFeedback({ tone: 'warning', text: reason instanceof Error ? reason.message : 'Settings could not be loaded.' })
@@ -216,61 +205,6 @@ export default function SettingsWorkspace({ initialSection = 'workspace' }: { in
       setFeedback({ tone: 'success', text: 'Settings saved.' })
     } catch (reason) {
       setFeedback({ tone: 'warning', text: reason instanceof Error ? reason.message : 'Settings could not be saved.' })
-    } finally {
-      setBusyKey('')
-    }
-  }
-
-  async function refreshTeam() {
-    const teamResponse = await neurocropApi.getTeam() as Record<string, unknown>
-    setMembers(Array.isArray(teamResponse.members) ? teamResponse.members as Member[] : [])
-    if (canManageTeam) {
-      const invitationResponse = await neurocropApi.getInvitations() as Record<string, unknown>
-      setInvitations(Array.isArray(invitationResponse.invitations) ? invitationResponse.invitations as Invitation[] : [])
-    }
-  }
-
-  async function inviteMember(event: FormEvent) {
-    event.preventDefault()
-    if (!inviteEmail.trim()) return
-    setBusyKey('invite')
-    setFeedback(null)
-    try {
-      await neurocropApi.inviteMember({ email: inviteEmail.trim(), role: inviteRole })
-      recordAudit('access', 'Invited workspace member', `${inviteEmail.trim()} · ${inviteRole}`)
-      setInviteEmail('')
-      await refreshTeam()
-      setFeedback({ tone: 'success', text: 'Invitation created and delivery requested.' })
-    } catch (reason) {
-      setFeedback({ tone: 'warning', text: reason instanceof Error ? reason.message : 'Invitation could not be created.' })
-    } finally {
-      setBusyKey('')
-    }
-  }
-
-  async function updateRole(member: Member, role: string) {
-    setBusyKey(`role-${member.id}`)
-    try {
-      await neurocropApi.updateTeamMemberRole(member.id, role)
-      recordAudit('access', 'Changed member role', `${member.email}: ${member.role} → ${role}`)
-      await refreshTeam()
-      setFeedback({ tone: 'success', text: `${member.name || member.email} role updated.` })
-    } catch (reason) {
-      setFeedback({ tone: 'warning', text: reason instanceof Error ? reason.message : 'Role could not be changed.' })
-    } finally {
-      setBusyKey('')
-    }
-  }
-
-  async function revokeInvitation(invitation: Invitation) {
-    setBusyKey(`invite-${invitation.id}`)
-    try {
-      await neurocropApi.revokeInvitation(invitation.id)
-      recordAudit('access', 'Revoked invitation', invitation.email)
-      await refreshTeam()
-      setFeedback({ tone: 'success', text: `Invitation for ${invitation.email} revoked.` })
-    } catch (reason) {
-      setFeedback({ tone: 'warning', text: reason instanceof Error ? reason.message : 'Invitation could not be revoked.' })
     } finally {
       setBusyKey('')
     }
@@ -342,15 +276,14 @@ export default function SettingsWorkspace({ initialSection = 'workspace' }: { in
           ['workspace', 'fa-building', 'General', 'Identity and locale'], ['team', 'fa-user-group', 'Team & access', 'Members and roles'],
           ['notifications', 'fa-bell', 'Notifications', 'Delivery and escalation'], ['security', 'fa-shield-halved', 'Security', 'Password and sessions'],
           ['audit', 'fa-clock-rotate-left', 'Activity', 'Settings changes'],
-        ] as Array<[SettingsSection, string, string, string]>).map(([key, icon, label, note]) => <button key={key} className={section === key ? 'active' : ''} onClick={() => setSection(key)}><i className={`fa-solid ${icon}`} /><span><strong>{label}</strong><small>{note}</small></span><i className="fa-solid fa-chevron-right" /></button>)}
+        ] as Array<[SettingsSection, string, string, string]>).map(([key, icon, label, note]) => <button key={key} className={section === key ? 'active' : ''} onClick={() => key === 'team' && !dirty ? navigate('/organization#team') : setSection(key)}><i className={`fa-solid ${icon}`} /><span><strong>{label}</strong><small>{note}</small></span><i className="fa-solid fa-chevron-right" /></button>)}
       </aside>
       <div className="nc-settings-main">
         <header className="nc-settings-panel-head"><div><p>{meta.eyebrow}</p><h2>{meta.title}</h2><span>{meta.description}</span></div>{section === 'audit' ? <button className="nc-settings-button secondary" onClick={exportAudit}><i className="fa-solid fa-download" />{tx("Export")}</button> : null}</header>
 
         {section === 'workspace' ? <div className="nc-settings-flow"><section className="nc-settings-card"><header><div><h3>{tx("Workspace identity")}</h3><p>{tx("Shared name used throughout NeuroCrop and team invitations.")}</p></div><Status tone="neutral">{tx("Workspace-wide")}</Status></header><div className="nc-settings-fields"><label><span>{tx("Organization name")}</span><input value={draft.organizationName} disabled={!canManageTeam} onChange={(event) => setDraft({ ...draft, organizationName: event.target.value })} /></label><label><span>{tx("Signed-in account")}</span><input value={user?.email || ''} disabled /></label></div>{!canManageTeam ? <p className="nc-settings-helper">{tx("Only an owner or administrator can rename this workspace.")}</p> : null}</section><section className="nc-settings-card"><header><div><h3>{tx("Your display preferences")}</h3><p>{tx("Stored for this browser. Other team members keep their own preferences.")}</p></div><Status tone="info">{tx("Personal")}</Status></header><div className="nc-settings-fields three"><label><span>{tx("Language")}</span><select value={draft.locale} onChange={(event) => setDraft({ ...draft, locale: event.target.value })}><option value="en-GB">{tx("English")}</option><option value="lt-LT">{tx("Lithuanian")}</option></select></label><label><span>{tx("Time zone")}</span><select value={draft.timezone} onChange={(event) => setDraft({ ...draft, timezone: event.target.value })}><option>Europe/Vilnius</option><option>Europe/Riga</option><option>Europe/Warsaw</option></select></label><label><span>{tx("Time format")}</span><select value={draft.timeFormat} onChange={(event) => setDraft({ ...draft, timeFormat: event.target.value })}><option value="24h">{tx("24 hour")}</option><option value="12h">{tx("12 hour")}</option></select></label><label><span>{draft.locale === 'lt-LT' ? 'Temperatūra rodmenų puslapyje' : 'Temperature in Readings'}</span><select value={draft.temperatureUnit} onChange={(event) => setDraft({ ...draft, temperatureUnit: event.target.value })}><option value="C">{tx("Celsius")}</option><option value="F">{tx("Fahrenheit")}</option></select></label></div></section><section className="nc-settings-note"><i className="fa-solid fa-seedling" /><div><strong>{tx("Agronomic targets live in Crop profiles")}</strong><p>{tx("Temperature, humidity, VPD, lighting, and root-zone limits are intentionally not duplicated here.")}</p></div><button onClick={() => navigate('/crop-profiles')}>{tx("Open crop profiles")} <i className="fa-solid fa-arrow-right" /></button></section></div> : null}
 
-        {section === 'team' ? <div className="nc-settings-flow">{canManageTeam ? <form className="nc-settings-invite" onSubmit={inviteMember}><div><strong>{tx("Invite a team member")}</strong><span>{tx("Access starts after the invitation is accepted.")}</span></div><label><span>{tx("Email")}</span><input type="email" required value={inviteEmail} onChange={(event) => setInviteEmail(event.target.value)} placeholder="grower@company.com" /></label><label><span>{tx("Role")}</span><select value={inviteRole} onChange={(event) => setInviteRole(event.target.value)}><option value="grower">{tx("Grower")}</option><option value="technician">{tx("Technician")}</option><option value="viewer">{tx("Viewer")}</option>{user?.role === 'owner' ? <option value="admin">{tx("Admin")}</option> : null}</select></label><button disabled={busyKey === 'invite'}><i className="fa-solid fa-paper-plane" />{busyKey === 'invite' ?tx("Sending…") :tx("Send invite")}</button></form> : null}<section className="nc-settings-card team"><header><div><h3>{tx("Workspace members")}</h3><p>{members.length} {tx("active ·")} {invitations.length} {tx("pending")}</p></div></header><div className="nc-settings-members">{members.map((member) => <article key={member.id}><span>{initials(member.name || member.email)}</span><div><strong>{member.name || member.email}</strong><small>{member.email}</small></div><Status tone="success">{tx("Active")}</Status><label><span>{tx("Role")}</span><select value={member.role} disabled={!canManageTeam || member.role === 'owner' || member.id === user?.id || busyKey === `role-${member.id}`} onChange={(event) => void updateRole(member, event.target.value)}><option value="owner">{tx("Owner")}</option><option value="admin">{tx("Admin")}</option><option value="grower">{tx("Grower")}</option><option value="technician">{tx("Technician")}</option><option value="viewer">{tx("Viewer")}</option></select></label></article>)}{members.length === 0 && !loading ? <p className="nc-settings-empty">{tx("No workspace members were returned.")}</p> : null}</div></section>{invitations.length ? <section className="nc-settings-card team"><header><div><h3>{tx("Pending invitations")}</h3><p>{tx("Invitations expire automatically.")}</p></div></header><div className="nc-settings-invitations">{invitations.map((invitation) => <article key={invitation.id}><i className="fa-solid fa-envelope" /><div><strong>{invitation.email}</strong><small>{invitation.role} {tx("· expires")} {formatDate(invitation.expiresAt)}</small></div><button disabled={busyKey === `invite-${invitation.id}`} onClick={() => void revokeInvitation(invitation)}>{tx("Revoke")}</button></article>)}</div></section> : null}</div> : null}
-
+        {section === 'team' && <button className="nc-settings-button secondary" disabled={dirty} onClick={() => navigate('/organization#team')}>{tx("Members and roles")}</button>}
         {section === 'notifications' ? <div className="nc-settings-flow"><section className="nc-settings-card"><header><div><h3>{tx("Delivery channels")}</h3><p>{tx("Email alerts follow your account across devices. Upcoming channels are shown for planning.")}</p></div><Status tone="info">{tx("Personal")}</Status></header><div className="nc-settings-toggles">{([
           ['emailEnabled', 'fa-envelope', 'Email', emailConfigured ? 'New warning and critical alerts' : 'Email delivery is not configured'], ['browserEnabled', 'fa-window-maximize', 'Browser notifications', 'Immediate notice while NeuroCrop is open'], ['smsEnabled', 'fa-message', 'SMS', 'Reserved for critical escalation'],
         ] as Array<[keyof Preferences, string, string, string]>).map(([key, icon, label, note]) => <label key={key}><i className={`fa-solid ${icon}`} /><span><strong>{label}{key !== 'emailEnabled' ? <SoonBadge /> : null}</strong><small>{note}</small></span><input type="checkbox" checked={key === 'emailEnabled' && draft.emailEnabled} disabled={key !== 'emailEnabled' || !emailConfigured} onChange={() => setDraft({ ...draft, [key]: !draft[key] })} /><i className="nc-settings-switch" /></label>)}</div></section><section className="nc-settings-card"><header><div><h3>{tx("Escalation behavior")}</h3><p>{tx("Controls notification timing, not crop-profile target limits.")}</p></div></header><div className="nc-settings-fields three"><label><span>{tx("Warning persistence")}</span><select value={draft.warningAfterMinutes} onChange={(event) => setDraft({ ...draft, warningAfterMinutes: Number(event.target.value) })}><option value="10">{tx("10 minutes")}</option><option value="15">{tx("15 minutes")}</option><option value="30">{tx("30 minutes")}</option></select></label><label><span>{tx("Quiet hours start")}<SoonBadge /></span><input type="time" disabled value={draft.quietStart} onChange={(event) => setDraft({ ...draft, quietStart: event.target.value })} /></label><label><span>{tx("Quiet hours end")}<SoonBadge /></span><input type="time" disabled value={draft.quietEnd} onChange={(event) => setDraft({ ...draft, quietEnd: event.target.value })} /></label></div><label className="nc-settings-inline-toggle"><span><strong>{tx("Critical alerts override quiet hours")}<SoonBadge /></strong><small>{tx("Critical conditions should be delivered immediately.")}</small></span><input type="checkbox" disabled checked={false} onChange={() => setDraft({ ...draft, criticalOverride: !draft.criticalOverride })} /><i className="nc-settings-switch" /></label></section></div> : null}

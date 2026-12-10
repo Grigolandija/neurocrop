@@ -50,6 +50,25 @@ async function setup(page: Page, start = '/nodes') {
   await page.locator('[data-product-choice="greenhouse"]').click()
 }
 
+test('Node data links open the selected device and resolve its assigned section after reload', async ({ page }) => {
+  await setup(page)
+  const row = page.locator('.nc-node-table tr').filter({ hasText: 'NSN-000002' })
+  await row.getByRole('link', { name: 'Readings · NSN-000002' }).click()
+  await expect(page.getByRole('heading', { name: 'NSN-000002' })).toBeVisible()
+  await expect(page.locator('.nc-readings-hero')).toContainText('Hot bay')
+  await expect(page.locator('[data-metric="batteryLevel"] strong')).toContainText('63')
+  await page.goBack()
+  const historyRequest = page.waitForRequest(request => {
+    const url = new URL(request.url())
+    return url.pathname === '/history' && url.searchParams.get('devEui') === '0011223344556602'
+  })
+  await row.getByRole('link', { name: 'Trends · NSN-000002' }).click()
+  expect(new URL((await historyRequest).url()).searchParams.get('sectionId')).toBe('hot')
+  await page.reload()
+  await expect(page.locator('.nc-trends-head h1')).toHaveText('NSN-000002')
+  await expect(page.locator('.nc-trends-head')).toContainText('Hot bay')
+})
+
 test('Nodes prioritizes attention and exposes filters, instructions and sensor details', async ({ page }) => {
   const errors: string[] = []
   page.on('pageerror', e => errors.push(e.message))

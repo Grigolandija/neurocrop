@@ -20,6 +20,30 @@ const point = (hour: number, value: number) => ({
 })
 
 describe('shared trend chart', () => {
+  it('keeps the interval mean on the curve and positions MAX at the raw timestamp and value', () => {
+    const peak = { observedAt: '2026-12-07T06:43:51Z', value: 5.171 }
+    const bucket = { observedAt: '2026-12-07T06:40:00Z', value: 4.5205 }
+    const input = {
+      metric: { key: 'soilEc', label: 'Soil EC', unit: 'mS/cm', decimals: 2 },
+      rangeKey: '24h', stepMinutes: 10, target: null,
+    } as const
+    const option = buildTrendChartOption({ ...input, series: [{ name: 'ROOT-R07', points: [{ ...bucket, rawMaximum: peak }] }] })
+    expect(option?.series[0].data[0][1]).toBe(bucket.value)
+    expect(option?.series[0].markPoint?.data[0].coord).toEqual([Date.parse(peak.observedAt), peak.value])
+    expect(option?.yAxis.max).toBeGreaterThan(peak.value)
+    expect(option?.xAxis.max).toBe(Date.parse(peak.observedAt))
+    expect(buildTrendChartOption({ ...input, series: [{ name: 'ROOT-R07', points: [bucket] }] })?.series[0].markPoint).toBeUndefined()
+  })
+
+  it('draws a single real EC value, including zero, and skips an empty bucket', () => {
+    const input = {
+      metric: { key: 'soilEc', label: 'Soil EC', unit: 'mS/cm', decimals: 2 },
+      rangeKey: '30d', target: null,
+    } as const
+    const option = buildTrendChartOption({ ...input, series: [{ name: 'ROOT-R07', points: [point(10, 0)] }] })
+    expect(option?.series[0]).toMatchObject({ showSymbol: true, data: [[Date.parse(point(10, 0).observedAt), 0, 0]] })
+    expect(buildTrendChartOption({ ...input, series: [{ name: 'ROOT-R07', points: [point(10, NaN)] }] })).toBeNull()
+  })
   it('preserves an outage marker and never formats it as a zero reading', () => {
     const option = buildTrendChartOption({
       metric: temperature, rangeKey: '24h', target: null,

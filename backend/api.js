@@ -2702,6 +2702,27 @@ function validVpdSqlCondition() {
   return `temperature BETWEEN -80 AND 80 AND humidity BETWEEN 0 AND 100`;
 }
 
+async function addMeasuredMaximum(points, devEuis, metric, from, to, stepMinutes) {
+  if (!points.length) return points;
+  const isVpd = metric === 'vpd';
+  const value = isVpd ? `CASE WHEN ${validVpdSqlCondition()} THEN ${VPD_SQL_EXPRESSION} END` : METRIC_TO_COLUMN[metric];
+  if (!isVpd && !Object.hasOwn(METRIC_TO_COLUMN, metric)) return points;
+  const presence = isVpd ? historicalSensorPresenceCondition('sht45') : historyPresenceCondition(metric);
+  const { rows: [peak] } = await query(
+    `SELECT time, ${value} AS value FROM measurements
+     WHERE dev_eui = ANY($1::text[]) AND time BETWEEN $2 AND $3
+       AND ${presence} AND (${value}) IS NOT NULL
+     ORDER BY value DESC, time ASC, dev_eui ASC LIMIT 1`,
+    [devEuis, from, to]
+  );
+  if (!peak || !Number.isFinite(Number(peak.value))) return points;
+  const width = stepMinutes * 60_000;
+  const bucket = Math.floor(peak.time.getTime() / width) * width;
+  return points.map(point => new Date(point.observedAt).getTime() === bucket
+    ? { ...point, rawMaximum: { observedAt: peak.time, value: Number(peak.value) } }
+    : point);
+}
+
 app.get('/history', requireAuth, async (req, res) => {
   try {
     const { sectionId, metric } = req.query;
@@ -2849,7 +2870,9 @@ app.get('/history', requireAuth, async (req, res) => {
       unit: METRIC_UNITS[metric] || '',
       aggregation: `${requestedDevEui ? 'node' : metric === 'lux' ? 'section_peak' : 'section_average'}_${stepMinutes}m`,
       stepMinutes,
-      points: withHistoryGaps(points, metric, stepMinutes),
+      points: withHistoryGaps(req.query.includeMaximum === 'true'
+        ? await addMeasuredMaximum(points, devEuis, metric, from, to, stepMinutes)
+        : points, metric, stepMinutes),
       revision: `history-${Date.now()}`
     });
   } catch (e) {
@@ -3354,11 +3377,16 @@ app.get('/analytics/site-comparison', requireAuth, async (req, res) => {
       const historyScope = await getSectionHistoryScope(section.id, organizationId, { includeArchived: true });
       return { section, devEuis: aggregateHistoryDevEuis(historyScope, metric) };
     }));
-    const series = await Promise.all(devEuisBySection.filter((item) => item.devEuis.length).map(async ({ section, devEuis }) => ({
-      sectionId: section.id,
-      sectionName: section.name,
-      points: withHistoryGaps(await getMetricHistoryBuckets(devEuis, metric, from, to, stepMinutes), metric, stepMinutes)
-    })));
+    const series = await Promise.all(devEuisBySection.filter((item) => item.devEuis.length).map(async ({ section, devEuis }) => {
+      const points = await getMetricHistoryBuckets(devEuis, metric, from, to, stepMinutes);
+      return {
+        sectionId: section.id,
+        sectionName: section.name,
+        points: withHistoryGaps(req.query.includeMaximum === 'true'
+          ? await addMeasuredMaximum(points, devEuis, metric, from, to, stepMinutes)
+          : points, metric, stepMinutes)
+      };
+    }));
     res.json({ areaId, metric, unit: METRIC_UNITS[metric] || '', from: from.toISOString(), to: to.toISOString(), stepMinutes, series });
   } catch (e) {
     console.error('[api] /analytics/site-comparison:', e.message);

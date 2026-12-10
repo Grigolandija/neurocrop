@@ -4,6 +4,32 @@ import type { Vec3 } from './sceneMath'
 type Viewport = { width: number; height: number }
 const dot = (a: Vec3, b: Vec3) => a.reduce((sum, n, i) => sum + n * b[i], 0)
 
+/** Scale and translate the drawn map in normalized screen coordinates at every depth. */
+export function transformMapProjection(matrix: Float32Array, scale: number, x: number, y: number) {
+  for (let col = 0; col < 16; col += 4) {
+    matrix[col] = matrix[col] * scale + x * matrix[col + 3]
+    matrix[col + 1] = matrix[col + 1] * scale + y * matrix[col + 3]
+  }
+}
+
+/** Centre the silhouette in screen space without changing its perspective or scale. */
+export function centerMeshProjection(matrix: Float32Array, vertices: Float32Array) {
+  if (!vertices.length) return
+  let left = Infinity, right = -Infinity, bottom = Infinity, top = -Infinity
+  for (let i = 0; i < vertices.length; i += 6) {
+    const x = vertices[i], y = vertices[i + 1], z = vertices[i + 2]
+    const w = matrix[3] * x + matrix[7] * y + matrix[11] * z + matrix[15]
+    // A mesh intersecting the near plane has no complete visible silhouette.
+    if (w <= .1) return
+    const px = (matrix[0] * x + matrix[4] * y + matrix[8] * z + matrix[12]) / w
+    const py = (matrix[1] * x + matrix[5] * y + matrix[9] * z + matrix[13]) / w
+    left = Math.min(left, px); right = Math.max(right, px)
+    bottom = Math.min(bottom, py); top = Math.max(top, py)
+  }
+  const dx = (right + left) / 2, dy = (top + bottom) / 2
+  transformMapProjection(matrix, 1, -dx, -dy)
+}
+
 /** Fit physical geometry with screen-space clearance for controls, independent of storage bounds. */
 export function fitSceneCamera(points: Vec3[], viewport: Viewport, padding = { x: 36, y: 44 }, centerProjection = false): LivingSceneCamera | null {
   if (!points.length || viewport.width <= 0 || viewport.height <= 0) return null

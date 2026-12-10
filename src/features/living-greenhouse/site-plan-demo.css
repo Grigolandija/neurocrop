@@ -1,4 +1,4 @@
-.nc-site-demo { min-height: 100dvh; background: #f5f7f2; color: #263e32; font: 14px/1.5 'IBM Plex Sans', sans-serif; }
+.nc-site-demo { min-height: 100dvh; background: #f5f7f2; color: #263e32; font: 14px/1.5 var(--font-ui); }
 .nc-site-demo *, .nc-site-demo *::before, .nc-site-demo *::after { box-sizing: border-box; }
 .nc-site-demo button, .nc-site-demo select { font: inherit; cursor: pointer; }
 .nc-site-demo button { color: inherit; }

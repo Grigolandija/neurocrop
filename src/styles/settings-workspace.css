@@ -69,26 +69,7 @@
 .nc-settings-button.primary { background: var(--color-primary); color: var(--color-on-primary); }
 .nc-settings-button.secondary { border: 1px solid var(--color-border); background: var(--color-surface); color: var(--color-text); }
 .nc-settings-button:disabled { background: var(--color-disabled-bg); color: var(--color-disabled); }
-
-.nc-settings-invite { display: grid; grid-template-columns: minmax(12rem,1fr) minmax(14rem,.9fr) 8.5rem auto; align-items: end; gap: var(--space-12); border-radius: .75rem; padding: var(--space-20); background: var(--color-primary); color: var(--color-on-primary); }
-.nc-settings-invite > div { align-self: center; }
-.nc-settings-invite > div strong, .nc-settings-invite > div span { display: block; }
-.nc-settings-invite > div strong { font-size: var(--type-body); }
-.nc-settings-invite > div span { margin-top: var(--space-4); color: var(--color-neutral-300); font-size: var(--type-caption); }
-.nc-settings-invite label > span { color: var(--color-neutral-300); }
-.nc-settings-invite input, .nc-settings-invite select { border-color: var(--color-neutral-700); background: var(--color-neutral-900); color: var(--color-text-inverse); }
-.nc-settings-invite > button { height: var(--control-height-md); border-radius: var(--radius-control); padding: 0 var(--space-16); background: var(--color-surface); color: var(--color-primary); font-size: var(--type-body-sm); font-weight: var(--weight-semibold); }
 .nc-settings-card.team { padding-bottom: 0; }
-.nc-settings-members, .nc-settings-invitations { margin-inline: calc(-1 * var(--space-20)); }
-.nc-settings-members article { display: grid; grid-template-columns: 2.25rem minmax(10rem,1fr) auto 8.5rem; align-items: center; gap: var(--space-12); min-height: 4.25rem; border-top: 1px solid var(--color-neutral-100); padding: var(--space-8) var(--space-20); }
-.nc-settings-members article > span:first-child { display: grid; width: 2rem; height: 2rem; place-items: center; border-radius: .5rem; background: var(--color-info-soft); color: var(--color-info); font-size: var(--type-caption); font-weight: var(--weight-bold); }
-.nc-settings-members article > div strong, .nc-settings-members article > div small, .nc-settings-invitations article strong, .nc-settings-invitations article small { display: block; }
-.nc-settings-members article > div strong, .nc-settings-invitations article strong { font-size: var(--type-body-sm); }
-.nc-settings-members article > div small, .nc-settings-invitations article small { margin-top: .15rem; color: var(--color-text-tertiary); font-size: var(--type-caption); }
-.nc-settings-members label { position: relative; }
-.nc-settings-members label > span { position: absolute; top: -.5rem; left: .25rem; z-index: 1; border-radius: .25rem; padding: 0 .2rem; background: var(--color-surface); color: var(--color-text-tertiary); font-size: var(--type-micro); }
-.nc-settings-invitations article { display: grid; grid-template-columns: 2rem minmax(0,1fr) auto; align-items: center; gap: var(--space-12); min-height: 3.75rem; border-top: 1px solid var(--color-neutral-100); padding: var(--space-8) var(--space-20); }
-.nc-settings-invitations article > i { color: var(--color-text-tertiary); text-align: center; }
 .nc-settings-invitations article > button, .nc-settings-sessions article > button { background: transparent; color: var(--color-danger); font-size: var(--type-caption); font-weight: var(--weight-semibold); }
 
 .nc-settings-toggles { display: grid; }
@@ -375,8 +356,6 @@ input:checked + .nc-settings-switch::after { transform: translateX(1rem); }
 @media (max-width: 1100px) {
   .nc-settings-center { grid-template-columns: 13rem minmax(0,1fr); }
   .nc-settings-main { padding: var(--space-24); }
-  .nc-settings-invite { grid-template-columns: 1fr 1fr; }
-  .nc-settings-invite > div { grid-column: 1/-1; }
   .nc-settings-security-grid, .nc-admin-integration-layout { grid-template-columns: 1fr; }
   .nc-settings-audit article { grid-template-columns: 7rem 2rem minmax(0,1fr); }
   .nc-settings-audit article > small { display: none; }
@@ -403,9 +382,7 @@ input:checked + .nc-settings-switch::after { transform: translateX(1rem); }
   .nc-settings-nav > button small, .nc-settings-nav > button > i:last-child { display: none; }
   .nc-settings-main { padding: var(--space-20); }
   .nc-settings-fields.three { grid-template-columns: repeat(2,minmax(0,1fr)); }
-  .nc-settings-members article { grid-template-columns: 2.25rem minmax(0,1fr) auto; }
   .nc-settings-members article > .nc-settings-status { display: none; }
-  .nc-settings-members article > label { grid-column: 2; }
   .nc-settings-save-dock { bottom: 5rem; left: 50%; width: calc(100% - 1.75rem); min-width: 0; }
   .nc-admin-panel-head { align-items: flex-start; }
   .nc-admin-search { width: 100%; }
@@ -429,10 +406,6 @@ input:checked + .nc-settings-switch::after { transform: translateX(1rem); }
   .nc-settings-panel-head { align-items: flex-start; flex-direction: column; }
   .nc-settings-card { padding: var(--space-16); }
   .nc-settings-fields, .nc-settings-fields.three { grid-template-columns: 1fr; }
-  .nc-settings-invite { grid-template-columns: 1fr; }
-  .nc-settings-invite > div { grid-column: auto; }
-  .nc-settings-members, .nc-settings-invitations { margin-inline: calc(-1 * var(--space-16)); }
-  .nc-settings-members article, .nc-settings-invitations article { padding-inline: var(--space-16); }
   .nc-settings-note { align-items: flex-start; flex-wrap: wrap; }
   .nc-settings-note > div { flex-basis: calc(100% - 2.5rem); }
   .nc-settings-note button { margin-left: 2.5rem; }

@@ -8,7 +8,7 @@ export type FarmPlanArea={id:string;name:string;kind:FarmAreaKind;height:number;
 export type FarmPlanDocument={version:2;name:string;dimensions:{widthM:number;lengthM:number};areas:FarmPlanArea[]}
 export type FarmArea={id:string;name:string;kind?:string;mapEnabled:boolean;mapConfigured:boolean;sectionCount?:number;nodeCount?:number}
 export type FarmLayout={areaId:string;map:GreenhouseMap;revision:number;updatedAt?:string|null}
-export type FarmPlanContext={draftScope:string;layouts?:FarmLayout[];plan:FarmPlanDocument;revision:number;updatedAt:string|null;areas:FarmArea[];permissions:{canEdit:boolean};capabilities?:{areaAuthoring:boolean}}
+export type FarmPlanContext={draftScope:string;layouts?:FarmLayout[];plan:FarmPlanDocument;revision:number;updatedAt:string|null;areas:FarmArea[];permissions:{canEdit:boolean};capabilities?:{areaAuthoring:boolean;replaceDrawing?:boolean}}
 export type FarmPlanSaved=Pick<FarmPlanContext,'plan'|'revision'|'updatedAt'|'areas'|'layouts'>
 
 export const emptyFarmPlan=():FarmPlanDocument=>({version:2,name:'',dimensions:{widthM:50,lengthM:34},areas:[]})
@@ -108,5 +108,5 @@ export const farmPlanRepository={
     const context=await neurocropApi.getFarmPlan() as FarmPlanContext
     return {...context,plan:editableFarmPlan(context.plan)}
   },
-  save:async(plan:FarmPlanDocument,expectedRevision:number)=>await neurocropApi.saveFarmPlan({plan:farmPlanDocument(plan),expectedRevision}) as FarmPlanSaved,
+  save:async(plan:FarmPlanDocument,expectedRevision:number,replaceDrawing=false)=>await neurocropApi.saveFarmPlan({plan:farmPlanDocument(plan),expectedRevision,...(replaceDrawing ? {replaceDrawing:true} : {})}) as FarmPlanSaved,
 }

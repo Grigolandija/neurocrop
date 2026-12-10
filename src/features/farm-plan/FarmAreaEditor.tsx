@@ -28,7 +28,7 @@ import { farmViewKey,type FarmViewMemory } from './farmViewMemory'
 import '../living-greenhouse/site-plan-editor.css'
 import './farm-area-editor.css'
 
-type Props={viewMemory:FarmViewMemory;plan:FarmPlanDocument;layouts:FarmMaps;onChange:(plan:FarmPlanDocument,layouts:FarmMaps)=>void;areas:FarmArea[];renderScene:(isolatedAreaId:string|null,onAreaSelect:(id:string)=>void)=>ReactNode;saveAction?:ReactNode;saveStatus?:ReactNode;saveError?:string;nodeContext?:AreaMapContext;contextLoading:boolean;contextError?:string;onCreateSection:(name:string,profile:string)=>Promise<boolean>;onCultivation:(profile:string|null)=>Promise<void>;onEditGroup:(id:string,name:string,profile:string|null)=>Promise<void>;onAssignSection:(devEui:string,sectionId:string)=>Promise<void>;onNodeHeight:(devEui:string,heightM:number|null)=>Promise<void>;unassignedNodes:AreaMapNode[];inventoryError?:string;onConnectNode:(devEui:string,sectionId:string)=>Promise<AreaMapNode>;onDeleteArea:(id:string)=>Promise<void>;initialEquipment?:boolean;initialCultivation?:boolean;cultivationRequest?:string;disabled?:boolean;selectedId?:string|null;onSelect?:(id:string|null)=>void}
+type Props={initialCreate?:boolean;onCreateHandled?:()=>void;viewMemory:FarmViewMemory;plan:FarmPlanDocument;layouts:FarmMaps;onChange:(plan:FarmPlanDocument,layouts:FarmMaps)=>void;areas:FarmArea[];renderScene:(isolatedAreaId:string|null,onAreaSelect:(id:string)=>void)=>ReactNode;saveAction?:ReactNode;saveError?:string;nodeContext?:AreaMapContext;contextLoading:boolean;contextError?:string;onCreateSection:(name:string,profile:string)=>Promise<boolean>;onCultivation:(profile:string|null)=>Promise<void>;onEditGroup:(id:string,name:string,profile:string|null)=>Promise<void>;onAssignSection:(devEui:string,sectionId:string)=>Promise<void>;onNodeHeight:(devEui:string,heightM:number|null)=>Promise<void>;unassignedNodes:AreaMapNode[];inventoryError?:string;onConnectNode:(devEui:string,sectionId:string)=>Promise<AreaMapNode>;onDeleteArea:(id:string)=>Promise<void>;initialEquipment?:boolean;initialCultivation?:boolean;cultivationRequest?:string;disabled?:boolean;selectedId?:string|null;onSelect?:(id:string|null)=>void}
 type EditorPanel='area'|'object'|'equipment'|'nodes'|'sections'|'settings'
 type Snapshot={plan:FarmPlanDocument;layouts:FarmMaps}
 type Drag=Snapshot & {id:string;start:SitePoint;vertex?:number;edge?:number;pointerId:number;changed:boolean}
@@ -40,7 +40,7 @@ function NumberField({label,value,onCommit,min=0,max=10000,step=.25}:{label:stri
   return <label>{label}<input type="number" min={min} max={max} step={step} value={text} onChange={e=>{changed.current=true;setText(e.target.value)}} onBlur={commit} onKeyDown={e=>{if(e.key==='Enter')e.currentTarget.blur()}} /></label>
 }
 
-export default function FarmAreaEditor({viewMemory,plan,layouts,onChange,areas,renderScene,saveAction,saveStatus,saveError,nodeContext,contextLoading,contextError,onCreateSection,onCultivation,onEditGroup,onAssignSection,onNodeHeight,unassignedNodes,inventoryError,onConnectNode,onDeleteArea,initialEquipment=false,initialCultivation=false,cultivationRequest,disabled=false,selectedId,onSelect}:Props){
+export default function FarmAreaEditor({viewMemory,plan,layouts,onChange,areas,renderScene,saveAction,initialCreate=false,onCreateHandled,saveError,nodeContext,contextLoading,contextError,onCreateSection,onCultivation,onEditGroup,onAssignSection,onNodeHeight,unassignedNodes,inventoryError,onConnectNode,onDeleteArea,initialEquipment=false,initialCultivation=false,cultivationRequest,disabled=false,selectedId,onSelect}:Props){
   const {language}=useInterfaceLanguage(),lt=language==='lt',t=(value:string)=>siteEditorText(value,!lt)
   const [ownSelected,setOwnSelected]=useState<string|null>(null)
   const selected=selectedId===undefined ? ownSelected : selectedId
@@ -77,7 +77,7 @@ export default function FarmAreaEditor({viewMemory,plan,layouts,onChange,areas,r
   useEffect(()=>{
     if(!expanded)return
     const previous=document.body.style.overflow;document.body.style.overflow='hidden'
-    const escape=(event:KeyboardEvent)=>{if(event.key==='Escape' && !event.defaultPrevented && !document.querySelector('.nfa-delete-dialog[open],.nc-farm-unsaved-dialog[open]')){event.preventDefault();setExpanded(false);expandButton.current?.focus()}}
+    const escape=(event:KeyboardEvent)=>{if(event.key==='Escape' && !event.defaultPrevented && !document.querySelector('.nfa-name-dialog[open],.nfa-delete-dialog[open],.nc-farm-unsaved-dialog[open]')){event.preventDefault();setExpanded(false);expandButton.current?.focus()}}
     document.addEventListener('keydown',escape)
     return ()=>{document.body.style.overflow=previous;document.removeEventListener('keydown',escape)}
   },[expanded])
@@ -111,8 +111,16 @@ export default function FarmAreaEditor({viewMemory,plan,layouts,onChange,areas,r
     if(result.error){setMessage(t(result.error));return false}
     remember(plan);onChange(result.plan,reconcileFarmMaps(plan,result.plan,layouts));setMessage('');return true
   }
-  const add=()=>{
-    try{const next=insertFarmArea(plan,!lt);remember(plan);onChange(next.plan,layouts);viewMemory.drawing.set(farmViewKey(isolated ? area?.id : null),{...view});setArranging(false);setSelected(next.id);setMode('contour');setSelectedObject(null);setDisplay('2d');setVertex(0);setWall(null);setPanel('area');setCamera({selection:next.id,view:fitFarmDrawing([next.plan.areas.find(a=>a.id===next.id)!],aspect),fit:'area'});setMessage('')}
+  const [creating, setCreating] = useState(initialCreate)
+  const [newName, setNewName] = useState('')
+  const nameDialog = useRef<HTMLDialogElement>(null)
+  useEffect(() => { if (creating) nameDialog.current?.showModal() }, [creating])
+  const cancelCreate = () => { nameDialog.current?.close(); setCreating(false); setNewName(''); onCreateHandled?.() }
+  const add = () => { setNewName(''); setCreating(true) }
+  const createNamedArea = () => {
+    const name = newName.trim()
+    if (!name) return
+    try{const next=insertFarmArea(plan,!lt);next.plan.areas = next.plan.areas.map(item => item.id === next.id ? {...item,name} : item);cancelCreate();remember(plan);onChange(next.plan,layouts);viewMemory.drawing.set(farmViewKey(isolated ? area?.id : null),{...view});setArranging(false);setSelected(next.id);setMode('contour');setSelectedObject(null);setDisplay('2d');setVertex(0);setWall(null);setPanel('area');setCamera({selection:next.id,view:fitFarmDrawing([next.plan.areas.find(a=>a.id===next.id)!],aspect),fit:'area'});setMessage('')}
     catch(error){setMessage(error instanceof Error ? t(error.message) : 'Area could not be added.')}
   }
   const revert=(forward=false)=>{
@@ -231,7 +239,7 @@ export default function FarmAreaEditor({viewMemory,plan,layouts,onChange,areas,r
   const activeWall=area && wall!==null && wall<area.polygon.length ? wall : null
   const selectedVertex=area ? Math.min(vertex,area.polygon.length-1) : 0
   return <aside ref={editor} className="nfa-editor" data-expanded={expanded} data-mode={mode} role={expanded ? 'dialog' : undefined} aria-modal={expanded ? true : undefined} aria-label={lt ? 'Ūkio plano redaktorius' : 'Farm plan editor'} inert={disabled} onKeyDown={event=>{
-    if(deleteTarget)return
+    if(deleteTarget || creating)return
     if(gearDrag.current || drag.current){if(event.key==='Escape'){event.preventDefault();event.stopPropagation();const active=gearDrag.current || drag.current!;gearDrag.current=null;drag.current=null;setAlignmentGuides([]);onChange(active.plan,active.layouts);setMessage('')}return}
     const editingField=event.target instanceof Element && !!event.target.closest('input,textarea,select,[contenteditable="true"]')
     if(!editingField && mode==='equipment' && (event.key==='Delete' || event.key==='Backspace')){event.preventDefault();event.stopPropagation();removeObjects();return}
@@ -246,7 +254,7 @@ export default function FarmAreaEditor({viewMemory,plan,layouts,onChange,areas,r
     if(event.key==='Escape' && !expanded){setSelectedObject(null);setMessage('')}
     if(event.key==='Tab' && expanded){const candidates=editor.current?.querySelectorAll<HTMLElement>('button:not(:disabled),input:not(:disabled),select:not(:disabled),summary,[tabindex="0"]');const controls=Array.from(candidates || []).filter(el=>el.getClientRects().length>0);if(controls.length){const first=controls[0],last=controls[controls.length-1];if(event.shiftKey && event.target===first){event.preventDefault();last.focus()}else if(!event.shiftKey && event.target===last){event.preventDefault();first.focus()}}}
   }}>
-    <header className="nfa-header"><div className="nfa-header-start">{isolated && <button type="button" className="nfa-back" onClick={()=>chooseArea(null)} aria-label={lt ? 'Grįžti į ūkio planą' : 'Back to farm plan'} title={lt ? 'Grįžti į ūkio planą' : 'Back to farm plan'}><i className="fa-solid fa-arrow-left" /><span>{lt ? 'Grįžti atgal' : 'Back to farm plan'}</span></button>}{saveAction}{saveStatus}<div className="nfa-location"><i className="fa-solid fa-layer-group" aria-hidden="true" /><select aria-label={lt ? 'Pasirinkta Area' : 'Selected Area'} value={area?.id || ''} onChange={e=>chooseArea(e.target.value || null)}><option value="">{lt ? 'Visas ūkis' : 'Whole farm'}</option>{plan.areas.map(a=><option value={a.id} key={a.id}>{a.name}</option>)}</select>{!isolated && <span>{plan.areas.length} {lt ? 'erdvės' : 'Areas'}</span>}</div></div><div className="nfa-header-actions">
+    <header className="nfa-header"><div className="nfa-header-start">{isolated && <button type="button" className="nfa-back" onClick={()=>chooseArea(null)} aria-label={lt ? 'Grįžti į ūkio planą' : 'Back to farm plan'} title={lt ? 'Grįžti į ūkio planą' : 'Back to farm plan'}><i className="fa-solid fa-arrow-left" /><span>{lt ? 'Grįžti atgal' : 'Back to farm plan'}</span></button>}{saveAction}<div className="nfa-location"><i className="fa-solid fa-layer-group" aria-hidden="true" /><select aria-label={lt ? 'Pasirinkta Area' : 'Selected Area'} value={area?.id || ''} onChange={e=>chooseArea(e.target.value || null)}><option value="">{lt ? 'Visas ūkis' : 'Whole farm'}</option>{plan.areas.map(a=><option value={a.id} key={a.id}>{a.name}</option>)}</select>{!isolated && <span>{plan.areas.length} {lt ? 'erdvės' : 'Areas'}</span>}</div></div><div className="nfa-header-actions">
       <div className="nfa-display" role="group" aria-label={lt ? 'Vaizdas' : 'View'}>{(['2d','3d'] as const).map(v=><button key={v} type="button" aria-pressed={display===v} onClick={()=>{if(v==='3d' && arranging){setSelected(null);setArranging(false)}setDisplay(v)}}>{v.toUpperCase()}</button>)}</div>
       <button type="button" title={lt ? 'Atšaukti' : 'Undo'} aria-label={lt ? 'Atšaukti' : 'Undo'} disabled={!undo.length} onClick={()=>revert()}><i className="fa-solid fa-rotate-left" /></button><button type="button" title={lt ? 'Pakartoti' : 'Redo'} aria-label={lt ? 'Pakartoti' : 'Redo'} disabled={!redo.length} onClick={()=>revert(true)}><i className="fa-solid fa-rotate-right" /></button>
       <button ref={expandButton} type="button" title={expanded ? (lt ? 'Sumažinti brėžinį' : 'Exit expanded drawing') : (lt ? 'Išplėsti brėžinį' : 'Expand drawing')} aria-label={expanded ? (lt ? 'Sumažinti brėžinį' : 'Exit expanded drawing') : (lt ? 'Išplėsti brėžinį' : 'Expand drawing')} aria-pressed={expanded} onClick={()=>expanded ? closeExpanded() : setExpanded(true)}><i className={`fa-solid ${expanded ? 'fa-compress' : 'fa-expand'}`} /></button>
@@ -372,6 +380,13 @@ export default function FarmAreaEditor({viewMemory,plan,layouts,onChange,areas,r
         <button type="button" disabled={!area} aria-expanded={panel===(selectedGear.length ? 'object' : 'area')} onClick={()=>togglePanel(selectedGear.length ? 'object' : 'area')} title={lt ? 'Pasirinkimo savybės' : 'Selection properties'}><i className="fa-solid fa-sliders" /><span>{lt ? 'Savybės' : 'Properties'}</span></button>
       </div><div className="nfa-secondary-tools"><button type="button" disabled={!area} aria-expanded={panel==='sections'} onClick={()=>togglePanel('sections')} title={lt ? 'Auginimo profilis ir grupės' : 'Crop profile and groups'} aria-label={lt ? 'Auginimo profilis ir grupės' : 'Crop profile and groups'}><i className="fa-solid fa-seedling" /></button><button type="button" aria-expanded={panel==='settings'} onClick={()=>togglePanel('settings')} title={lt ? 'Plano nustatymai ir pagalba' : 'Plan settings and help'} aria-label={lt ? 'Plano nustatymai ir pagalba' : 'Plan settings and help'}><i className="fa-solid fa-gear" /></button></div>
     </footer>
+    {creating && <dialog ref={nameDialog} className="nfa-name-dialog nfa-delete-dialog" aria-label={lt ? 'Nauja zona' : 'New area'} onCancel={event => {event.preventDefault(); cancelCreate()}}>
+      <form onSubmit={event => {event.preventDefault(); createNamedArea()}}>
+        <h2>{lt ? 'Nauja zona' : 'New area'}</h2>
+        <label>{lt ? 'Zonos pavadinimas' : 'Area name'}<input autoFocus required maxLength={120} value={newName} onChange={event => setNewName(event.target.value)} /></label>
+        <footer><button type="button" onClick={cancelCreate}>{lt ? 'Atšaukti' : 'Cancel'}</button><button type="submit" disabled={!newName.trim()}>{lt ? 'Tęsti į planą' : 'Continue to plan'}</button></footer>
+      </form>
+    </dialog>}
     {deleteTarget && <FarmAreaDeleteDialog key={deleteTarget.id} {...deleteTarget} lt={lt} onCancel={()=>setDeleteTarget(null)} onConfirm={confirmDelete} />}
   </aside>
 }

@@ -7,13 +7,28 @@ import '../../../styles/greenhouse-map-test.css'
 import { createContourPaths, getAdaptiveContourInterval, MIN_CONTOUR_SENSOR_COUNT } from '../heatmap/contourLines'
 import { createMeasurementGrid, gridResolution } from '../heatmap/createMeasurementGrid'
 import { heatmapColorAt, scaleGradient, type HeatmapColorMode } from '../heatmap/heatmapColorScale'
-import { getMetricMeasurementTime, getMetricMeasurementValue, getStableScale, getValidMeasurementPoints } from '../heatmap/heatmapMetrics'
+import { getStableScale, getValidMeasurementPoints } from '../heatmap/heatmapMetrics'
 import type { HeatmapGrid } from '../heatmap/heatmapTypes'
 import { renderHeatmapCanvas } from '../heatmap/renderHeatmapCanvas'
 import { isWallMountedType, snapRectangleBounds, snapRectanglePosition, snapObjectToMapWall } from '../geometry'
 import { METRICS, OBJECT_LIBRARY, type GreenhouseMap, type GreenhouseObject, type MapMode, type ObjectType } from '../model'
 
+import { MapSensorDetails, type MapSensorPoint, type SensorDisplay } from './MapSensorDetails'
+import { objectPlanPose } from './floorFootprints'
+
+import { composeMapLayer, mapContourPaths, mapSensorPoints, MIN_HEATMAP_SENSOR_COUNT } from './climateMapLayers'
+
+export type FloorHeatmap = SensorDisplay & {
+  image: ImageData
+  widthM: number
+  lengthM: number
+  hasHeatmap: boolean
+  sensors: MapSensorPoint[]
+}
+export type FloorHeatmapListener = (floor: FloorHeatmap | null) => void
+
 type Props = {
+  onFloorHeatmap?: FloorHeatmapListener
   map: GreenhouseMap
   mode: MapMode
   readOnly?: boolean
@@ -48,7 +63,6 @@ const formatContourLabel = (level: number, metric: GreenhouseMap['heatmapSetting
   return `${Number(level.toFixed(definition.decimals))} ${definition.unit}`
 }
 
-const MIN_HEATMAP_SENSOR_COUNT = 3
 type SoilEcProfileReading = {
   depthCm: number
   value: number | null
@@ -289,8 +303,7 @@ function ObjectShape({ object, map, selected, editable, environmentView, viewSca
   const wallMounted = isWallMountedType(object.type)
   const sensor = object.metadata.sensor
   const colors = objectColors[object.layerId] ?? objectColors.structure
-  const polygonal=map.shape.type==='polygon',angle=polygonal ? object.rotationDeg*Math.PI/180 : 0
-  const topX=object.xM-object.lengthM*Math.sin(angle),topY = map.dimensions.lengthM - object.yM - object.lengthM*Math.cos(angle)
+  const { topX, topY, polygonal, angle, rotation } = objectPlanPose(object, map)
   const sensorSize = Math.max(object.widthM, object.lengthM)
   const sensorVisualRadius = Math.min(sensorSize * .36, 11 / viewScale)
   const labelFontSize = Math.max(sensorSize * .3, 11 / viewScale)
@@ -308,10 +321,10 @@ function ObjectShape({ object, map, selected, editable, environmentView, viewSca
         ? { x: object.widthM / 2 - wallLabelWidthPx / viewScale / 2, y: object.lengthM + 7 / viewScale }
         : { x: object.widthM / 2 - wallLabelWidthPx / viewScale / 2, y: -25 / viewScale }
   const mapObjectLabel = !showObjectNames ? null : wallMounted
-    ? <Text {...wallLabelPosition} width={wallLabelWidthPx / viewScale} height={18 / viewScale} text={objectLabel} align="center" verticalAlign="middle" fontFamily="IBM Plex Sans" fontSize={10 / viewScale} fontStyle="bold" fill="#203b33" stroke="rgba(247,249,246,.92)" strokeWidth={2.4 / viewScale} fillAfterStrokeEnabled ellipsis wrap="none" />
-    : <Text x={8 / viewScale} y={0} width={Math.max(4, objectWidthPx - 16) / viewScale} height={object.lengthM} text={objectLabel} align="center" verticalAlign="middle" fontFamily="IBM Plex Sans" fontSize={mapLabelFontPx / viewScale} fontStyle="bold" fill="#203b33" stroke="rgba(247,249,246,.78)" strokeWidth={2.2 / viewScale} fillAfterStrokeEnabled opacity={environmentView ? .78 : .94} ellipsis wrap="none" />
+    ? <Text {...wallLabelPosition} width={wallLabelWidthPx / viewScale} height={18 / viewScale} text={objectLabel} align="center" verticalAlign="middle" fontFamily="Inter" fontSize={10 / viewScale} fontStyle="bold" fill="#203b33" stroke="rgba(247,249,246,.92)" strokeWidth={2.4 / viewScale} fillAfterStrokeEnabled ellipsis wrap="none" />
+    : <Text x={8 / viewScale} y={0} width={Math.max(4, objectWidthPx - 16) / viewScale} height={object.lengthM} text={objectLabel} align="center" verticalAlign="middle" fontFamily="Inter" fontSize={mapLabelFontPx / viewScale} fontStyle="bold" fill="#203b33" stroke="rgba(247,249,246,.78)" strokeWidth={2.2 / viewScale} fillAfterStrokeEnabled opacity={environmentView ? .78 : .94} ellipsis wrap="none" />
   return <Group
-    id={`gh-object-${object.id}`} name="map-object" x={topX} y={topY} rotation={polygonal ? -object.rotationDeg : object.rotationDeg}
+    id={`gh-object-${object.id}`} name="map-object" x={topX} y={topY} rotation={rotation}
     draggable={editable && !object.locked}
     onClick={onSelect} onTap={onSelect}
     onDragMove={(event) => {
@@ -376,18 +389,18 @@ function ObjectShape({ object, map, selected, editable, environmentView, viewSca
       <Circle x={object.widthM / 2} y={object.lengthM / 2} radius={sensorVisualRadius} fill="#173e35" stroke={selected ? '#f0bd4f' : '#fff'} strokeWidth={(selected ? 1.25 : .8) / viewScale} hitStrokeWidth={18 / viewScale} shadowColor="#10251f" shadowBlur={2 / viewScale} shadowOpacity={.28} />
       <Circle x={object.widthM / 2} y={object.lengthM / 2} radius={sensorVisualRadius * .38} fill={statusColors[sensor?.status ?? 'unassigned']} />
       <Circle x={object.widthM / 2 + sensorVisualRadius * .66} y={object.lengthM / 2 - sensorVisualRadius * .66} radius={sensorVisualRadius * .24} fill={statusColors[sensor?.status ?? 'unassigned']} stroke="#fff" strokeWidth={.7 / viewScale} />
-      {showObjectNames ? <Text x={object.widthM + 6 / viewScale} y={-1 / viewScale} width={Math.max(2.8, 150 / viewScale)} text={object.name} fontFamily="IBM Plex Sans" fontSize={labelFontSize} fontStyle="bold" fill="#183a31" /> : null}
+      {showObjectNames ? <Text x={object.widthM + 6 / viewScale} y={-1 / viewScale} width={Math.max(2.8, 150 / viewScale)} text={object.name} fontFamily="Inter" fontSize={labelFontSize} fontStyle="bold" fill="#183a31" /> : null}
     </> : <>
       <Rect width={object.widthM} height={object.lengthM} fill={environmentView ? 'rgba(0,0,0,.2)' : object.metadata.color ?? colors.fill} stroke={selected ? '#d89a2b' : environmentView ? 'rgba(0,0,0,.48)' : colors.stroke} strokeWidth={(selected ? 1.15 : .75) / viewScale} dash={environmentView ? [6 / viewScale, 4 / viewScale] : object.type === 'walkway' || object.type === 'technical-zone' ? [.16, .1] : undefined} cornerRadius={Math.min(.12, object.lengthM * .15)} />
       {object.type === 'fan' ? <Text width={object.widthM} height={object.lengthM} text="✣" align="center" verticalAlign="middle" fontSize={object.lengthM * .65} fill={colors.stroke} opacity={environmentView ? .68 : 1} /> : null}
       {object.type === 'text-label'
-        ? <Text x={.08} y={.08} width={Math.max(.2, object.widthM - .16)} height={Math.max(.2, object.lengthM - .16)} text={object.name} fontFamily="IBM Plex Sans" fontSize={Math.min(.24, object.lengthM * .28)} fill="#1e2c27" opacity={environmentView ? .76 : 1} ellipsis wrap="none" />
+        ? <Text x={.08} y={.08} width={Math.max(.2, object.widthM - .16)} height={Math.max(.2, object.lengthM - .16)} text={object.name} fontFamily="Inter" fontSize={Math.min(.24, object.lengthM * .28)} fill="#1e2c27" opacity={environmentView ? .76 : 1} ellipsis wrap="none" />
         : mapObjectLabel}
     </>}
   </Group>
 }
 
-export default function GreenhouseCanvas({ map, mode, readOnly = false, showObjectNames = true, legendHost, soilProfileHost, compactLegend = false, soilEcDepthCm, target, colorMode = 'condition', language = 'en', selectedIds, snap, onSelect, onMove, onUpdate, onAdd, onRenderReady, referenceTime }: Props) {
+export default function GreenhouseCanvas({ map, mode, readOnly = false, showObjectNames = true, legendHost, soilProfileHost, compactLegend = false, soilEcDepthCm, target, colorMode = 'condition', language = 'en', selectedIds, snap, onSelect, onMove, onUpdate, onAdd, onRenderReady, referenceTime, onFloorHeatmap }: Props) {
   const hostRef = useRef<HTMLDivElement>(null)
   const stageRef = useRef<Konva.Stage>(null)
   const transformerRef = useRef<Konva.Transformer>(null)
@@ -402,7 +415,7 @@ export default function GreenhouseCanvas({ map, mode, readOnly = false, showObje
   const [hoveredSensorId, setHoveredSensorId] = useState<string | null>(null)
   const [selectedSensorId, setSelectedSensorId] = useState<string | null>(null)
   const [soilEcProfile, setSoilEcProfile] = useState<SoilEcProfile | null>(null)
-  const [heatmap, setHeatmap] = useState<{ canvas: HTMLCanvasElement; grid: HeatmapGrid; min: number; max: number; observedMin: number; observedMax: number; count: number; contourInterval: number; calculatedAt: Date; soilEcDepthCm?: number } | null>(null)
+  const [heatmap, setHeatmap] = useState<{ sourceMap: GreenhouseMap; colorMode: HeatmapColorMode; canvas: HTMLCanvasElement; grid: HeatmapGrid; min: number; max: number; observedMin: number; observedMax: number; count: number; contourInterval: number; calculatedAt: Date; soilEcDepthCm?: number } | null>(null)
   const [renderedAt] = useState(Date.now)
   const tr = useCallback((english: string, lithuanian: string) => language === 'lt' ? lithuanian : english, [language])
   const metricLabel = (key: GreenhouseMap['heatmapSettings']['metric']) =>
@@ -496,6 +509,7 @@ export default function GreenhouseCanvas({ map, mode, readOnly = false, showObje
           const observedRange: [number, number] = [Math.min(...observedValues), Math.max(...observedValues)]
           const contrastRange: [number, number] = observedRange
           setHeatmap({
+            sourceMap: map, colorMode,
             canvas: renderHeatmapCanvas(
               grid,
               metric,
@@ -657,37 +671,14 @@ export default function GreenhouseCanvas({ map, mode, readOnly = false, showObje
   const orderedObjects = useMemo(() => map.layers.flatMap((layer) => map.objects.filter((object) => object.layerId === layer.id)), [map.layers, map.objects])
   const wallMountedSelection = useMemo(() => map.objects.some((object) => selectedIds.includes(object.id) && isWallMountedType(object.type)), [map.objects, selectedIds])
   const showReadOnlySensorLocations = readOnly && mode === 'environment'
-  const readOnlySensorPoints = useMemo(() => {
-    if (!showReadOnlySensorLocations) return []
-    return map.objects.flatMap((object) => {
-      const sensor = object.metadata.sensor
-      const value = getMetricMeasurementValue(sensor?.measurements, map.heatmapSettings.metric, soilEcDepthCm)
-      if (object.type !== 'sensor-node' || !sensor) return []
-      const inactive = ['offline', 'stale', 'unassigned'].includes(sensor.status)
-      return [{
-        id: object.id,
-        name: sensor.displayName || object.name,
-        value: !inactive && typeof value === 'number' && Number.isFinite(value) ? value : null,
-        xM: object.xM + object.widthM / 2,
-        yM: object.yM + object.lengthM / 2,
-        measuredAt: getMetricMeasurementTime(sensor.measurements, map.heatmapSettings.metric) || sensor.lastSeenAt,
-        status: sensor.status,
-        batteryPercent: sensor.batteryPercent,
-        rssi: sensor.rssi,
-        snr: sensor.snr,
-        soilEcByDepth: sensor.measurements?.soilEcByDepth ?? [],
-      }]
-    })
-  }, [map.heatmapSettings.metric, map.objects, showReadOnlySensorLocations, soilEcDepthCm])
+  const readOnlySensorPoints = useMemo(() => showReadOnlySensorLocations
+    ? mapSensorPoints(map.objects, map.heatmapSettings.metric, soilEcDepthCm) : [],
+  [showReadOnlySensorLocations, map.objects, map.heatmapSettings.metric, soilEcDepthCm])
   const activeSensor = readOnlySensorPoints.find((sensor) => sensor.id === (selectedSensorId ?? hoveredSensorId)) ?? null
-  const activeSensorMeasuredAtMs = activeSensor?.measuredAt ? new Date(activeSensor.measuredAt).getTime() : Number.NaN
   const requestedReferenceMs = referenceTime ? new Date(referenceTime).getTime() : Number.NaN
   const freshnessReferenceMs = Number.isFinite(requestedReferenceMs)
     ? requestedReferenceMs
     : heatmap?.calculatedAt.getTime() ?? renderedAt
-  const activeSensorFreshnessMinutes = Number.isFinite(activeSensorMeasuredAtMs)
-    ? Math.max(0, Math.round((freshnessReferenceMs - activeSensorMeasuredAtMs) / 60_000))
-    : null
   const sensorTooltip = activeSensor ? {
     left: Math.max(8, Math.min(size.width - 252, view.x + activeSensor.xM * view.scale + 12)),
     top: Math.max(8, Math.min(size.height - 188, view.y + (map.dimensions.lengthM - activeSensor.yM) * view.scale - 76)),
@@ -716,13 +707,24 @@ export default function GreenhouseCanvas({ map, mode, readOnly = false, showObje
   }, [activeSensor, heatmap, map.dimensions.lengthM, map.dimensions.widthM, mode, mouse, size.height, size.width, tr, view])
   const contourPaths = useMemo(() => {
     if (!showContours || !heatmap || heatmap.count < MIN_CONTOUR_SENSOR_COUNT) return []
-    return createContourPaths(heatmap.grid, heatmap.contourInterval).map((path) => ({
-      ...path,
-      points: path.points.map((coordinate, index) => index % 2 === 0
-        ? coordinate / (heatmap.grid.width - 1) * map.dimensions.widthM
-        : coordinate / (heatmap.grid.height - 1) * map.dimensions.lengthM),
-    }))
-  }, [heatmap, map.dimensions.lengthM, map.dimensions.widthM, showContours])
+    return mapContourPaths(heatmap.grid, heatmap.contourInterval, map.dimensions)
+  }, [heatmap, map.dimensions, showContours])
+  useEffect(() => {
+    if (!onFloorHeatmap) return
+    // A cold raster is still loading. Keep the equipment visible until the first layer is resolved.
+    if (!heatmap && !insufficientHeatmapSources) return
+    const metric = map.heatmapSettings.metric
+    const hasHeatmap = !insufficientHeatmapSources && !!heatmap && heatmap.sourceMap === map && heatmap.colorMode === colorMode
+      && heatmap.soilEcDepthCm === (metric === 'soil-ec' ? soilEcDepthCm : undefined)
+    const { widthM, lengthM } = map.dimensions
+    const objects = orderedObjects.filter(object => object.visible && visibleLayers.get(object.layerId)?.visible)
+    const canvas = composeMapLayer(map, objects, hasHeatmap ? heatmap.canvas : null, hasHeatmap ? contourPaths : [], 1024)
+    const ctx = canvas.getContext('2d')!
+    onFloorHeatmap({ image: ctx.getImageData(0, 0, canvas.width, canvas.height), widthM, lengthM,
+      hasHeatmap, sensors: readOnlySensorPoints, metric, soilEcDepthCm, freshnessReferenceMs, language })
+  }, [onFloorHeatmap, heatmap, map, colorMode, soilEcDepthCm, contourPaths, insufficientHeatmapSources,
+    orderedObjects, visibleLayers, readOnlySensorPoints, freshnessReferenceMs, language])
+
   const contourLabels = useMemo(() => {
     const pathsByLevel = new Map<number, Array<(typeof contourPaths)[number]>>()
     contourPaths.forEach((path) => {
@@ -838,6 +840,14 @@ export default function GreenhouseCanvas({ map, mode, readOnly = false, showObje
       : tr('No valid online sensor data for this metric in this Area.', 'Šiam šios erdvės rodikliui nėra tinkamų aktyvių sensorių duomenų.')}</p></div>}
   </div> : null
 
+  if (onFloorHeatmap) return <>
+    {!insufficientHeatmapSources && heatmapLegend && legendHost && createPortal(heatmapLegend, legendHost)}
+    {insufficientHeatmapSources && <p className="nfm-floor-notice" role="status">{tr(
+      `Floor heatmap needs ${MIN_HEATMAP_SENSOR_COUNT} valid sensors. Available: ${points.length}.`,
+      `Grindų žemėlapiui reikia ${MIN_HEATMAP_SENSOR_COUNT} tinkamų jutiklių. Yra ${points.length}.`,
+    )}</p>}
+  </>
+
   return <main className="gh-canvas-shell" ref={hostRef}
     onDragOver={(event) => { if (event.dataTransfer.types.includes('application/x-neurocrop-object')) event.preventDefault() }}
     onDrop={(event) => {
@@ -906,7 +916,7 @@ export default function GreenhouseCanvas({ map, mode, readOnly = false, showObje
       {mode === 'environment' && showContours && contourLabels.length ? <Layer listening={false}>
         {contourLabels.map(({ level, x, y, label }) => {
           const widthPx = Math.max(38, label.length * 6.2)
-          return <Text key={level} x={x - widthPx / view.scale / 2} y={y - 6 / view.scale} width={widthPx / view.scale} height={12 / view.scale} text={label} align="center" verticalAlign="middle" fontFamily="IBM Plex Sans" fontStyle="bold" fontSize={10 / view.scale} fill="#111" />
+          return <Text key={level} x={x - widthPx / view.scale / 2} y={y - 6 / view.scale} width={widthPx / view.scale} height={12 / view.scale} text={label} align="center" verticalAlign="middle" fontFamily="Inter" fontStyle="bold" fontSize={10 / view.scale} fill="#111" />
         })}
       </Layer> : null}
       {mode === 'environment' && map.heatmapSettings.metric === 'soil-ec' && soilEcDepths.length > 1 ? <Layer>
@@ -947,7 +957,7 @@ export default function GreenhouseCanvas({ map, mode, readOnly = false, showObje
             x={-soilEcProfile.xM + 5 / view.scale}
             y={-22 / view.scale}
             text="A"
-            fontFamily="IBM Plex Mono"
+            fontFamily="Inter"
             fontStyle="bold"
             fontSize={12 / view.scale}
             fill="#163f35"
@@ -959,7 +969,7 @@ export default function GreenhouseCanvas({ map, mode, readOnly = false, showObje
             x={map.dimensions.widthM - soilEcProfile.xM - 15 / view.scale}
             y={-22 / view.scale}
             text="A′"
-            fontFamily="IBM Plex Mono"
+            fontFamily="Inter"
             fontStyle="bold"
             fontSize={12 / view.scale}
             fill="#163f35"
@@ -1012,8 +1022,8 @@ export default function GreenhouseCanvas({ map, mode, readOnly = false, showObje
       </Layer> : null}
       <Layer listening={false}>
         <Line points={outlinePoints(map).flatMap(p=>[p.xM,map.dimensions.lengthM-p.yM])} closed stroke="#30483f" strokeWidth={Math.max(map.wallThicknessM * .5, 1.2 / view.scale)} />
-        {!readOnly ? <Text x={0} y={map.dimensions.lengthM + 12 / view.scale} text={`0                                        X  ${map.dimensions.widthM} m →`} width={map.dimensions.widthM} align="center" fontSize={11 / view.scale} fontFamily="IBM Plex Mono" fill="#466158" /> : null}
-        {!readOnly ? <Text x={-34 / view.scale} y={map.dimensions.lengthM / 2} text={`Y\n${map.dimensions.lengthM} m\n↑`} align="center" fontSize={10 / view.scale} fontFamily="IBM Plex Mono" fill="#466158" /> : null}
+        {!readOnly ? <Text x={0} y={map.dimensions.lengthM + 12 / view.scale} text={`0                                        X  ${map.dimensions.widthM} m →`} width={map.dimensions.widthM} align="center" fontSize={11 / view.scale} fontFamily="Inter" fill="#466158" /> : null}
+        {!readOnly ? <Text x={-34 / view.scale} y={map.dimensions.lengthM / 2} text={`Y\n${map.dimensions.lengthM} m\n↑`} align="center" fontSize={10 / view.scale} fontFamily="Inter" fill="#466158" /> : null}
       </Layer>
     </Stage>
     {soilEcProfile && soilProfileHost && mode === 'environment' && map.heatmapSettings.metric === 'soil-ec'
@@ -1032,16 +1042,7 @@ export default function GreenhouseCanvas({ map, mode, readOnly = false, showObje
       style={{ left: sensorTooltip.left, top: sensorTooltip.top }}
       role="tooltip"
     >
-      <strong>{activeSensor.name}</strong>
-      <span>{metricLabel(map.heatmapSettings.metric)}{map.heatmapSettings.metric === 'soil-ec' && soilEcDepthCm !== undefined ? ` · ${soilEcDepthCm} cm` : ''}</span>
-      <b>{activeSensor.value == null ? tr('No measurement', 'Nėra matavimo') : `${Number(activeSensor.value.toFixed(METRICS[map.heatmapSettings.metric].decimals))} ${METRICS[map.heatmapSettings.metric].unit}`}</b>
-      <dl>
-        <div><dt>{tr('Measured', 'Išmatuota')}</dt><dd>{activeSensor.measuredAt ? new Date(activeSensor.measuredAt).toLocaleString(language) : '—'}</dd></div>
-        <div><dt>{tr('Freshness', 'Šviežumas')}</dt><dd>{activeSensorFreshnessMinutes == null ? '—' : `${activeSensorFreshnessMinutes} min`} · {activeSensor.status}</dd></div>
-        <div><dt>{tr('Battery', 'Baterija')}</dt><dd>{activeSensor.batteryPercent == null ? '—' : `${activeSensor.batteryPercent}%`}</dd></div>
-        <div><dt>RSSI / SNR</dt><dd>{activeSensor.rssi == null ? '—' : `${activeSensor.rssi} dBm`} / {activeSensor.snr == null ? '—' : `${activeSensor.snr} dB`}</dd></div>
-        {map.heatmapSettings.metric === 'soil-ec' ? activeSensor.soilEcByDepth.map((reading) => <div key={reading.depthCm}><dt>{reading.depthCm} cm{soilEcDepthCm === reading.depthCm ? ` · ${tr('selected', 'pasirinkta')}` : ''}</dt><dd>{reading.value.toFixed(METRICS['soil-ec'].decimals)} {METRICS['soil-ec'].unit}</dd></div>) : null}
-      </dl>
+      <MapSensorDetails sensor={activeSensor} metric={map.heatmapSettings.metric} soilEcDepthCm={soilEcDepthCm} freshnessReferenceMs={freshnessReferenceMs} language={language} />
     </div> : null}
     {hoveredCell ? <div className="gh-cell-tooltip" style={{ left: hoveredCell.left, top: hoveredCell.top }} role="tooltip">
       <strong>{hoveredCell.value == null ? tr('No data', 'Nėra duomenų') : `${Number(hoveredCell.value.toFixed(METRICS[map.heatmapSettings.metric].decimals))} ${METRICS[map.heatmapSettings.metric].unit}`}</strong>

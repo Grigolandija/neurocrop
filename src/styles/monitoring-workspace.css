@@ -19,8 +19,32 @@
 .designer-app #nodesManagementSection .nc-monitor-page .nc-node-table th { height: 3rem; background: var(--color-surface-subtle); color: var(--color-text-tertiary); font-size: var(--type-micro); }
 .designer-app #nodesManagementSection .nc-monitor-page .nc-node-table td { height: 3.5rem; padding-block: var(--space-8); }
 .designer-app #nodesManagementSection .nc-monitor-page .nc-data-table-wrap { border: 0; border-radius: 0; background: var(--color-surface); }
-.designer-app #nodesManagementSection .nc-monitor-page .nc-node-identity strong { color: var(--color-text); font-size: var(--type-body-sm); }
-.designer-app #nodesManagementSection .nc-monitor-page .nc-node-table td strong { font-size: var(--type-body-sm); }
+.designer-app #nodesManagementSection .node-fleet-page .nc-structure-head h1 {
+  font-size: 2rem !important;
+  font-weight: var(--weight-semibold) !important;
+}
+.designer-app #nodesManagementSection .node-fleet-page .nc-list-toolbar label > span,
+.designer-app #nodesManagementSection .nc-node-table th {
+  text-transform: none !important;
+  letter-spacing: normal !important;
+}
+.designer-app #nodesManagementSection .node-fleet-page :is(
+  .nc-list-toolbar label > span, .nc-list-toolbar input, .nc-list-toolbar select,
+  .nc-structure-summary button > span, .node-fleet-primary-action,
+  .nc-node-table th, .nc-node-table td, .nc-node-table td strong,
+  .nc-node-battery, .nc-status-new, .nc-node-sensor-setup-button, .nc-node-data-links a
+) {
+  font-size: var(--type-body) !important;
+  font-weight: var(--weight-medium) !important;
+  letter-spacing: normal !important;
+}
+.designer-app #nodesManagementSection .nc-node-table td {
+  font-variant-numeric: tabular-nums;
+}
+.designer-app #nodesManagementSection .nc-node-table td .nc-node-identity strong {
+  color: var(--color-text);
+  font-weight: var(--weight-medium) !important;
+}
 .designer-app #nodesManagementSection .nc-monitor-page .nc-node-table td small { font-size: var(--type-caption); }
 .designer-app #nodesManagementSection .nc-monitor-page .nc-node-list .nc-structure-footer { display: flex; justify-content: space-between; align-items: center; min-height: 3.25rem; gap: var(--space-12); border-top: 1px solid var(--color-border); padding: var(--space-12) var(--space-20); color: var(--color-text-secondary); font-size: var(--type-caption); }
 .designer-app #nodesManagementSection .node-detail-page.nc-monitor-page { gap: var(--space-20); }
@@ -36,10 +60,20 @@
   .designer-app #nodesManagementSection .nc-monitor-page .nc-list-toolbar { grid-template-columns: repeat(2, minmax(0, 1fr)); }
   .designer-app #nodesManagementSection .nc-monitor-page .nc-list-toolbar > label:first-child { grid-column: 1 / -1; }
 }
-@media (max-width: 767px) {
+@media (max-width: 980px) {
   .designer-app .nc-monitor-page .nc-structure-head-action { min-width: 0; width: 100%; flex-wrap: wrap; }
   .designer-app #nodesManagementSection .nc-monitor-page .nc-list-toolbar { padding: var(--space-16); }
   .designer-app #nodesManagementSection .nc-monitor-page .nc-node-list .nc-structure-footer { flex-wrap: wrap; padding-inline: var(--space-16); }
+}
+.designer-app #nodesManagementSection .nc-node-list { container-type: inline-size; }
+@container (min-width: 64.001rem) {
+  .designer-app #nodesManagementSection .nc-node-table :is(th, td) { padding-inline: .5rem !important; }
+  .designer-app #nodesManagementSection .nc-node-table :is(th, td:nth-child(2), .nc-node-identity strong) {
+    white-space: normal;
+    overflow-wrap: anywhere;
+  }
+}
+@container (max-width: 64rem) {
   .designer-app #nodesManagementSection .nc-monitor-page .nc-node-table,
   .designer-app #nodesManagementSection .nc-monitor-page .nc-node-table tbody { display: block; width: 100%; }
   .designer-app #nodesManagementSection .nc-monitor-page .nc-node-table thead { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); }

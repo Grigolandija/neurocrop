@@ -11,21 +11,21 @@ Principles:
 3. Reserve bold for rare campaign-level emphasis or exceptional alerts.
 4. Use whitespace to separate information groups instead of making every label bold.
 5. Use tabular numbers for measurements, scores, battery values, timestamps, and table numbers.
-6. Use monospace only for technical identifiers, payload fragments, and device addresses.
+6. Use Inter with tabular digits for technical identifiers and device addresses.
 7. Keep body copy between 45 and 75 characters per line where practical.
 
 ## Font Families
 
 | Role | Family | Usage |
 |---|---|---|
-| UI | IBM Plex Sans | All navigation, headings, controls, tables, charts, and body copy |
-| Technical | IBM Plex Mono | DevEUI, sensor IDs, payload fragments, technical codes |
+| UI | Inter | All navigation, headings, controls, tables, charts, and body copy |
+| Technical | Inter | DevEUI, sensor IDs, payload fragments, technical codes |
 
 Fallbacks:
 
 ```css
---font-ui: "IBM Plex Sans", -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
---font-technical: "IBM Plex Mono", "SFMono-Regular", Consolas, monospace;
+--font-ui: "Inter", -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
+--font-technical: var(--font-ui);
 ```
 
 ## Weight Rules

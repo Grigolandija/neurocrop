@@ -184,7 +184,7 @@ export function mergeAreaMapContext(map: GreenhouseMap, area: AreaSummary, nodes
   const objects = map.objects.flatMap<GreenhouseObject>((object) => {
     if (object.type === 'section-zone') return []
     if (object.type !== 'sensor-node') return [{ ...object }]
-    if (!object.metadata.sensor?.devEui) return []
+    if (!object.metadata.sensor?.devEui) return object.metadata.plannedSensorPosition ? [object] : []
     const devEui = object.metadata.sensor.devEui.toLowerCase()
     const live = byDevEui.get(devEui)
     if (!live) return []

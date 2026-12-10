@@ -901,7 +901,7 @@
   outline: 0;
   background: transparent;
   color: var(--nc-trial-ink-900);
-  font: 11px 'IBM Plex Sans', sans-serif;
+  font: 11px var(--font-ui);
 }
 
 .designer-app #nodesManagementSection .nc-toolbar-selects { display: flex; gap: 8px; }
@@ -938,7 +938,7 @@
   padding: 0 31px 0 10px;
   background: var(--nc-trial-paper);
   color: var(--nc-trial-ink-800);
-  font: 10px 'IBM Plex Sans', sans-serif;
+  font: 10px var(--font-ui);
 }
 
 .designer-app #nodesManagementSection .nc-data-table-wrap {
@@ -952,7 +952,7 @@
   width: 100%;
   border-collapse: collapse;
   color: var(--nc-trial-ink-700);
-  font: 10px 'IBM Plex Sans', sans-serif;
+  font: 10px var(--font-ui);
 }
 
 .designer-app #nodesManagementSection .nc-data-table th {
@@ -1056,7 +1056,7 @@
   padding: 0 11px;
   background: var(--node-surface);
   color: var(--node-text);
-  font: 700 9px 'IBM Plex Sans', sans-serif;
+  font: 700 9px var(--font-ui);
   white-space: nowrap;
   cursor: pointer;
 }
@@ -1175,7 +1175,7 @@
   --white: #fff;
   --signal: #c7ef4b;
   --teal: #1d6f78;
-  --font-display: 'Sora', sans-serif;
+  --font-display: var(--font-ui);
   font-family: var(--font-ui);
   width: min(680px, 100%);
   max-height: min(820px, calc(100vh - 48px));
@@ -1315,3 +1315,4 @@
   .designer-app .node-edit-footer .button-new { flex: 1; }
   .designer-app .node-register-empty { padding: 20px 19px 22px; }
 }
+.nc-node-list .nc-node-area-select { width: 100%; max-width: 13rem; min-width: 6rem; padding: .35rem .45rem; font: inherit; color: inherit; border: 1px solid var(--border, #d6ddd8); border-radius: .4rem; background: white; cursor: pointer; }

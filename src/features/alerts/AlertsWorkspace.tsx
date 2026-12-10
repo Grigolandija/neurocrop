@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useMemo, useState } from 'react'
 import { useNavigate } from 'react-router'
 import { useInterfaceLanguage } from '../../i18n'
+import { metricDefinitions } from '../../domain/metricRegistry'
 import { neurocropApi } from '../../services/api/neurocropApi'
 import '../../styles/redesign-alerts.css'
 
@@ -68,6 +69,7 @@ export default function AlertsWorkspace() {
   const navigate = useNavigate()
   const { language } = useInterfaceLanguage()
   const lt = language === 'lt'
+  const [tasks, setTasks] = useState<JsonRecord[]>([])
   const [items, setItems] = useState<AlertItem[]>([])
   const [filter, setFilter] = useState<FilterKey>('open')
   const [status, setStatus] = useState<'loading' | 'ready' | 'error'>('loading')
@@ -82,9 +84,10 @@ export default function AlertsWorkspace() {
     if (showLoading) setStatus('loading')
     setError('')
     try {
-      const [alertsResponse, userResponse] = await Promise.all([
+      const [alertsResponse, userResponse, tasksResponse] = await Promise.all([
         neurocropApi.getAlerts('all') as Promise<JsonRecord>,
         neurocropApi.getCurrentUser() as Promise<JsonRecord>,
+        (neurocropApi.getTodayActions() as Promise<JsonRecord>).catch(() => ({} as JsonRecord)),
       ])
       const normalized = (Array.isArray(alertsResponse?.alerts) ? alertsResponse.alerts : [])
         .map((record: JsonRecord) => normalizeAlert(record))
@@ -92,6 +95,7 @@ export default function AlertsWorkspace() {
         .sort((left: AlertItem, right: AlertItem) =>
           toneRank[left.tone] - toneRank[right.tone]
           || new Date(right.timestamp || 0).getTime() - new Date(left.timestamp || 0).getTime())
+      setTasks(Array.isArray(tasksResponse.actions) ? tasksResponse.actions : [])
       setItems(normalized)
       setCanManage(manageableRoles.has(text(userResponse?.user?.role).toLowerCase()))
       setStatus('ready')
@@ -200,7 +204,8 @@ export default function AlertsWorkspace() {
     const query = new URLSearchParams()
     if (item.siteId) query.set('area', item.siteId)
     if (item.zoneId) query.set('section', item.zoneId)
-    navigate(`/sections${query.size ? `?${query}` : ''}`)
+    if (item.context.metricKey) query.set('metric', item.context.metricKey)
+    navigate(`/history${query.size ? `?${query}` : ''}`)
   }
 
   function formatTimestamp(value: string) {
@@ -229,9 +234,9 @@ export default function AlertsWorkspace() {
           'Gyvi sensorių nukrypimai ir įrenginių ryšio įvykiai. Perspėjimai parodo, kas vyksta; darbuotojų darbai, priskyrimas ir patikra valdomi Veiksmų puslapyje.',
         )}</p>
       </div>
-      <button type="button" className="nc-alerts-review-all" onClick={() => void acknowledge(openItems)} disabled={!canManage || !openItems.some((item) => !item.acknowledged) || pendingIds.size > 0}>
+      {canManage && <button type="button" className="nc-alerts-review-all" onClick={() => void acknowledge(openItems)} disabled={!canManage || !openItems.some((item) => !item.acknowledged) || pendingIds.size > 0}>
         <i className="fa-solid fa-check-double" aria-hidden="true" />{copy('Mark all as seen', 'Pažymėti visus peržiūrėtais')}
-      </button>
+      </button>}
     </header>
 
     {feedback ? <div className="nc-alerts-feedback" data-tone={feedback.tone} role={feedback.tone === 'danger' ? 'alert' : 'status'}>{feedback.text}</div> : null}
@@ -246,6 +251,11 @@ export default function AlertsWorkspace() {
         {visible.length ? visible.map((item) => {
           const pending = pendingIds.has(item.id)
           const toneLabel = item.tone === 'critical' ? copy('Critical', 'Kritinis') : item.tone === 'warning' ? copy('Warning', 'Įspėjimas') : copy('Offline', 'Be ryšio')
+          const metric = metricDefinitions[item.context.metricKey]
+          const direction = item.context.direction === 'above' ? 'high' : item.context.direction === 'below' ? 'low' : ''
+          const task = tasks.find(candidate => candidate.areaId === item.siteId && candidate.sectionId === item.zoneId &&
+            candidate.metricId === item.context.metricKey && candidate.direction === direction &&
+            (!candidate.feedback || candidate.feedback.status === 'in_progress'))
           return <article className="nc-alert-card" data-tone={item.tone} key={item.id}>
             <span className="nc-alert-card-icon" aria-hidden="true"><i className={`fa-solid ${item.icon}`} /></span>
             <div className="nc-alert-card-body">
@@ -254,9 +264,10 @@ export default function AlertsWorkspace() {
               <div className="nc-alert-location"><span>{item.siteName}</span><i className="fa-solid fa-chevron-right" /><span>{item.zoneName}</span></div>
             </div>
             <div className="nc-alert-card-actions">
-              <button type="button" className="nc-alert-secondary-action" onClick={() => openContext(item)}>{copy('View live context', 'Atidaryti gyvą būseną')}</button>
-              <button type="button" className="nc-alert-secondary-action" onClick={() => void snooze(item)} disabled={!canManage || pending}>{copy('Mute 1h', 'Nutildyti 1 val.')}</button>
-              <button type="button" className="nc-alert-primary-action" onClick={() => void acknowledge([item])} disabled={!canManage || pending || item.acknowledged}>{pending ? <i className="fa-solid fa-spinner fa-spin" /> : null}{item.acknowledged ? copy('Seen', 'Peržiūrėta') : copy('Mark as seen', 'Pažymėti peržiūrėtu')}</button>
+              <button type="button" className="nc-alert-secondary-action" onClick={() => openContext(item)}>{item.nodeId ? copy('View node', 'Peržiūrėti jutiklį') : metric ? (lt ? metric.labelLt + ' · matavimai' : 'View ' + metric.label.toLowerCase() + ' readings') : copy('View readings', 'Peržiūrėti matavimus')}</button>
+              {task && <button type="button" className="nc-alert-secondary-action" onClick={() => navigate('/actions?' + new URLSearchParams({task: task.id, tab: task.feedback ? 'in_progress' : 'todo'}))}>{copy('View related task', 'Peržiūrėti susijusį darbą')}</button>}
+              {canManage && <><button type="button" className="nc-alert-secondary-action" onClick={() => void snooze(item)} disabled={!canManage || pending}>{copy('Mute 1h', 'Nutildyti 1 val.')}</button>
+              <button type="button" className="nc-alert-primary-action" onClick={() => void acknowledge([item])} disabled={!canManage || pending || item.acknowledged}>{pending ? <i className="fa-solid fa-spinner fa-spin" /> : null}{item.acknowledged ? copy('Seen', 'Peržiūrėta') : copy('Mark as seen', 'Pažymėti peržiūrėtu')}</button></>}
             </div>
           </article>
         }) : <div className="nc-alerts-empty"><span><i className="fa-solid fa-check" /></span><h2>{emptyTitle}</h2><p>{emptyText}</p></div>}

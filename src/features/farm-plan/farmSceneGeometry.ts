@@ -30,13 +30,13 @@ export function farmWalls(plan:FarmPlanDocument,maps:FarmMaps={}):Wall[]{
   return [...unique.values()]
 }
 
-export type FarmSceneMesh={vertices:Float32Array;ranges:Array<{start:number;end:number;areaIds:string[];subdued?:boolean}>}
+export type FarmSceneMesh={vertices:Float32Array;ranges:Array<{start:number;end:number;areaIds:string[];subdued?:boolean; part?: 'floor' | 'equipment'}>}
 
 /** Retain ownership once, so hovering never rebuilds detailed equipment meshes. */
 export function wholeFarmSceneMesh(plan:FarmPlanDocument,maps:FarmMaps={},areaColors:Record<string,Vec3>={}):FarmSceneMesh{
   const data:number[]=[],d=plan.dimensions,openings=farmOpenings(plan,maps)
   const ranges:FarmSceneMesh['ranges']=[],walls=farmWalls(plan,maps)
-  const own=(areaIds:string[],subdued=false)=>{const previous=ranges.at(-1);if(previous)previous.end=data.length;ranges.push({start:data.length,end:data.length,areaIds,subdued})}
+  const own=(areaIds:string[],subdued=false,part?: 'floor' | 'equipment')=>{const previous=ranges.at(-1);if(previous)previous.end=data.length;ranges.push({start:data.length,end:data.length,areaIds,subdued,part})}
   const p=(a:SitePoint,h:number)=>planToScene(a.xM,a.yM,h,d)
   const tri=(a:Vec3,b:Vec3,c:Vec3,color:Vec3)=>{for(const point of [a,b,c])data.push(...point,...color)}
   const quad=(a:Vec3,b:Vec3,c:Vec3,e:Vec3,color:Vec3)=>{tri(a,b,c,color);tri(a,c,e,color)}
@@ -47,7 +47,7 @@ export function wholeFarmSceneMesh(plan:FarmPlanDocument,maps:FarmMaps={},areaCo
     const at=(center:Vec3,x:number,y:number)=>center.map((n,i)=>n+u[i]*x+v[i]*y) as Vec3
     for(const [x,y,nx,ny] of [[-1,-1,1,-1],[1,-1,1,1],[1,1,-1,1],[-1,1,-1,-1]])quad(at(a,x,y),at(a,nx,ny),at(b,nx,ny),at(b,x,y),color)
   }
-  for(const area of plan.areas){own([area.id]);for(const [a,b,c] of triangulateSitePolygon(area.polygon))tri(p(a,.01),p(b,.01),p(c,.01),areaColors[area.id] || (area.kind==='greenhouse' ? [.91,.935,.88] : [.95,.945,.91]))}
+  for(const area of plan.areas){own([area.id],false,'floor');for(const [a,b,c] of triangulateSitePolygon(area.polygon))tri(p(a,.01),p(b,.01),p(c,.01),areaColors[area.id] || (area.kind==='greenhouse' ? [.91,.935,.88] : [.95,.945,.91]))}
   for(const wall of walls){own(wall.areaIds);for(const value of perimeterWallGeometry([wall],openings,d))data.push(value)}
   const outlineCorners=new Set(plan.areas.filter(area=>area.kind!=='zone').flatMap(area=>area.polygon.map(pointKey)))
   const corners=new Map<string,{point:SitePoint;height:number;areaIds:string[]}>()
@@ -80,7 +80,7 @@ export function wholeFarmSceneMesh(plan:FarmPlanDocument,maps:FarmMaps={},areaCo
       const opening=openings.find(o=>o.areaId===area.id && o.object.id===object.id)
       if(['door','window','ventilation-opening'].includes(object.type) && !opening)continue
       const shared=opening ? walls.filter(w=>collinear(opening.a,opening.b,w.a) && collinear(opening.a,opening.b,w.b) && along(opening.a,opening.b,at(w.a,w.b,.5))>=-1e-6 && along(opening.a,opening.b,at(w.a,w.b,.5))<=1+1e-6).flatMap(w=>w.areaIds) : []
-      own(shared.length ? [...new Set(shared)] : [area.id],object.type==='lamp')
+      own(shared.length ? [...new Set(shared)] : [area.id],object.type==='lamp',opening ? undefined : 'equipment')
       const global={...object,xM:object.xM+origin.minX,yM:object.yM+origin.minY}
       if(object.type==='sensor-node'){
         const height=object.metadata.sensor?.installationHeightM,point={xM:global.xM+object.widthM/2,yM:global.yM+object.lengthM/2},center=p(point,typeof height==='number' ? height : .06),r=Math.max(.045,Math.min(.12,Math.max(d.widthM,d.lengthM)*.002))
@@ -99,9 +99,9 @@ export function wholeFarmGeometry(plan:FarmPlanDocument,maps:FarmMaps={}){
   return wholeFarmSceneMesh(plan,maps).vertices
 }
 
-/** Keep the selected room and shared openings, with no invisible neighbours left in the scene. */
-export function isolateFarmArea(mesh:FarmSceneMesh,areaId:string):FarmSceneMesh{
-  const owned=mesh.ranges.filter(range=>range.areaIds.includes(areaId))
+/** Isolate the room model, or just its triangulated map surface for the heatmap. */
+export function isolateFarmArea(mesh:FarmSceneMesh,areaId:string | null,mapOnly=false):FarmSceneMesh{
+  const owned=mesh.ranges.filter(range=>(areaId === null || range.areaIds.includes(areaId)) && (!mapOnly || range.part === 'floor'))
   const vertices=new Float32Array(owned.reduce((length,range)=>length+range.end-range.start,0))
   const ranges:FarmSceneMesh['ranges']=[]
   let offset=0
@@ -112,6 +112,29 @@ export function isolateFarmArea(mesh:FarmSceneMesh,areaId:string):FarmSceneMesh{
     offset+=data.length
   }
   return {vertices,ranges}
+}
+
+/** Floor triangles use (-1, u, v) in the colour attribute to sample the 2D raster. */
+export type FloorTextureRegion = { origin: Vec3; widthM: number; lengthM: number; u: number; v: number; du: number; dv: number }
+
+export function textureFarmFloor(mesh: FarmSceneMesh, origin: Vec3, widthM: number, lengthM: number) {
+  return textureFarmFloors(mesh, () => ({ origin, widthM, lengthM, u: 0, v: 0, du: 1, dv: 1 }))
+}
+
+export function textureFarmFloors(mesh: FarmSceneMesh, regionFor: (areaId: string) => FloorTextureRegion | undefined) {
+  const vertices = mesh.vertices.slice()
+  for (const range of mesh.ranges) {
+    if (range.part !== 'floor') continue
+    const region = regionFor(range.areaIds[0])
+    if (!region) continue
+    const { origin, widthM, lengthM, u, v, du, dv } = region
+    for (let i = range.start; i < range.end; i += 6) {
+      vertices[i + 3] = -1
+      vertices[i + 4] = u + du * ((vertices[i] - origin[0]) / widthM)
+      vertices[i + 5] = v + dv * (1 + (vertices[i + 2] - origin[2]) / lengthM)
+    }
+  }
+  return { ...mesh, vertices }
 }
 
 /** Hover previews an Area; leaving it restores the persistent selection without moving the camera. */

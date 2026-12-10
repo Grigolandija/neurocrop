@@ -14,13 +14,20 @@ export function expectedLayoutRevision(id:string,bases:LayoutBases,fresh?:FarmPl
   return layout?.revision || 0
 }
 /** Per-Area CAS saves avoid sending the entire farm equipment in a single request. */
-export async function persistFarmWorkspace(input:{plan:FarmPlanDocument;maps:FarmMaps;bases:LayoutBases;baseline:string;revision:number;savePlan:(plan:FarmPlanDocument,revision:number)=>Promise<FarmPlanSaved>;saveMap:(id:string,map:GreenhouseMap,revision:number)=>Promise<AreaMapSaveResult>;enableMap:(id:string)=>Promise<unknown>;onPlanSaved:(result:FarmPlanSaved,dirtyIds:string[])=>void;onMapSaved:(id:string,result:AreaMapSaveResult)=>void;onBaseConfirmed?:(id:string,revision:number)=>void}){
+export async function persistFarmWorkspace(input:{plan:FarmPlanDocument;savedPlan?:FarmPlanDocument;maps:FarmMaps;bases:LayoutBases;baseline:string;revision:number;savePlan:(plan:FarmPlanDocument,revision:number)=>Promise<FarmPlanSaved>;saveMap:(id:string,map:GreenhouseMap,revision:number)=>Promise<AreaMapSaveResult>;enableMap:(id:string)=>Promise<unknown>;onPlanSaved:(result:FarmPlanSaved,dirtyIds:string[])=>void;onMapSaved:(id:string,result:AreaMapSaveResult)=>void;onBaseConfirmed?:(id:string,revision:number)=>void}){
   const {plan,maps,bases}=input
-  const invalid=invalidFarmObjects(plan,maps)
-  if(invalid.length)throw new Error(`Objects outside the Area or not mounted on a wall: ${invalid.slice(0,5).map(o=>o.name).join(', ')}. Adjust them in Equipment & Nodes before saving.`)
-  const invalidHeights=invalidFarmEquipmentHeights(plan,maps)
-  if(invalidHeights.length)throw new Error(`Equipment does not fit between the floor and ceiling: ${invalidHeights.slice(0,5).map(o=>o.name).join(', ')}. Adjust its height or mounting offset in Properties before saving.`)
   const dirtyIds=changedFarmLayouts(plan,maps,bases)
+  const savedAreas=new Map(input.savedPlan?.areas.map(a=>[a.id,a]))
+  // Unrelated saved rooms can contain legacy equipment. Validate new or changed areas before writing.
+  const changedPlan={...plan,areas:plan.areas.filter(area=>{
+    const saved=savedAreas.get(area.id)
+    return dirtyIds.includes(area.id) || !saved || saved.kind!==area.kind || saved.height!==area.height ||
+      saved.polygon.length!==area.polygon.length || area.polygon.some((p,i)=>p.xM!==saved.polygon[i].xM || p.yM!==saved.polygon[i].yM)
+  })}
+  const invalid=invalidFarmObjects(changedPlan,maps)
+  if(invalid.length)throw new Error(`Objects outside the Area or not mounted on a wall: ${invalid.slice(0,5).map(o=>o.name).join(', ')}. Adjust them in Equipment & Nodes before saving.`)
+  const invalidHeights=invalidFarmEquipmentHeights(changedPlan,maps)
+  if(invalidHeights.length)throw new Error(`Equipment does not fit between the floor and ceiling: ${invalidHeights.slice(0,5).map(o=>o.name).join(', ')}. Adjust its height or mounting offset in Properties before saving.`)
   let fresh:FarmPlanSaved|undefined
   if(farmPlanSignature(plan)!==input.baseline){fresh=await input.savePlan(plan,input.revision);input.onPlanSaved(fresh,dirtyIds)}
   // Validate every dirty map against the returned snapshot before starting any map writes.

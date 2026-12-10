@@ -4,7 +4,7 @@ import { objectGeometry } from '../living-greenhouse/objectGeometry'
 import { snapObjectToMapWall } from '../greenhouse-map/geometry'
 import { emptyFarmPlan } from './farmPlanData'
 import { farmEditorMap,newFarmObject } from './farmLayoutData'
-import { farmSceneEmphasis,highlightFarmArea,isolateFarmArea,wholeFarmGeometry,wholeFarmSceneMesh } from './farmSceneGeometry'
+import { farmSceneEmphasis,highlightFarmArea,isolateFarmArea,textureFarmFloor,textureFarmFloors,wholeFarmGeometry,wholeFarmSceneMesh } from './farmSceneGeometry'
 
 const contains=(haystack:Float32Array,needle:Float32Array)=>{
   for(let i=0;i<=haystack.length-needle.length;i+=6){
@@ -23,6 +23,46 @@ function fixture(){
 }
 
 describe('whole-farm hover presentation',()=>{
+  it('renders only the selected area map in heatmap mode and keeps the full shell in equipment mode', () => {
+    const {plan,maps} = fixture()
+    const farm = wholeFarmSceneMesh(plan,maps)
+    const room = isolateFarmArea(farm,'b',true)
+    const normal = isolateFarmArea(farm,'b')
+    expect(normal.ranges.some(range => range.part === 'equipment')).toBe(true)
+    expect(normal.ranges.some(range => range.part === undefined)).toBe(true)
+    expect(room.ranges).toHaveLength(1)
+    expect(room.ranges[0]).toMatchObject({ areaIds: ['b'], part: 'floor' })
+    const origin: [number,number,number] = [4-plan.dimensions.widthM/2,0,plan.dimensions.lengthM/2]
+    const textured = textureFarmFloor(room,origin,4,4)
+    for (const range of room.ranges) {
+      for (let i=range.start;i<range.end;i+=6) {
+        expect(textured.vertices[i+3]).toBe(-1)
+        expect(textured.vertices[i+4]).toBeCloseTo((room.vertices[i]-origin[0])/4)
+        expect(textured.vertices[i+5]).toBeCloseTo(1+(room.vertices[i+2]-origin[2])/4)
+        expect(room.vertices[i+3]).toBeGreaterThanOrEqual(0)
+      }
+    }
+  })
+  it('maps adjacent rooms into separate texture regions and excludes the 3D geometry', () => {
+    const {plan,maps} = fixture()
+    const surfaces = isolateFarmArea(wholeFarmSceneMesh(plan,maps), null, true)
+    const result = textureFarmFloors(surfaces, id => {
+      const index = plan.areas.findIndex(area => area.id === id)
+      return { origin: [4 * index - plan.dimensions.widthM / 2, 0, plan.dimensions.lengthM / 2],
+        widthM: 4, lengthM: 4, u: index / 3, v: 0, du: 1 / 3, dv: 1 }
+    })
+    expect(result.ranges.map(range => range.areaIds[0])).toEqual(['a','b','c'])
+    for (const [index, range] of result.ranges.entries()) {
+      expect(range.part).toBe('floor')
+      const u = []
+      for (let i = range.start; i < range.end; i += 6) {
+        expect(result.vertices[i + 3]).toBe(-1)
+        u.push(result.vertices[i + 4])
+      }
+      expect(Math.min(...u)).toBeCloseTo(index / 3)
+      expect(Math.max(...u)).toBeCloseTo((index + 1) / 3)
+    }
+  })
   it('keeps the farm solid when unselected, then moderately fades neighbours without a colour wash',()=>{
     const {plan,maps}=fixture(),mesh=wholeFarmSceneMesh(plan,maps)
     const idle=highlightFarmArea(mesh,farmSceneEmphasis(null,true).areaId)

@@ -3,7 +3,7 @@ import { lazy, Suspense, useCallback, useEffect, useMemo, useRef, useState, type
 import { useNavigate } from 'react-router'
 import { getMetricIdByHeatmapKey } from '../../domain/metricRegistry'
 import { useInterfaceLanguage } from '../../i18n'
-import GreenhouseCanvas from '../greenhouse-map/components/GreenhouseCanvas'
+import GreenhouseCanvas, { type FloorHeatmapListener } from '../greenhouse-map/components/GreenhouseCanvas'
 import type { HeatmapColorMode } from '../greenhouse-map/heatmap/heatmapColorScale'
 import { getMetricMeasurementTime, getMetricMeasurementValue } from '../greenhouse-map/heatmap/heatmapMetrics'
 import { METRICS, type MetricKey } from '../greenhouse-map/model'
@@ -28,11 +28,13 @@ type Props = {
   refreshToken: number
   presentation?: 'readings' | 'overview'
   areaNavigation?: ReactNode
+  onFloorHeatmap?: FloorHeatmapListener
+  only2D?: boolean
   metric?: MetricKey
   onMetricChange?: (metric: MetricKey) => void
 }
 
-export default function ReadingsClimateMap({ areaId, refreshToken, presentation = 'readings', areaNavigation, metric: controlledMetric, onMetricChange }: Props) {
+export default function ReadingsClimateMap({ areaId, refreshToken, presentation = 'readings', areaNavigation, only2D = false, metric: controlledMetric, onMetricChange, onFloorHeatmap }: Props) {
   const navigate = useNavigate()
   const { language } = useInterfaceLanguage()
   const lithuanian = language === 'lt'
@@ -40,7 +42,8 @@ export default function ReadingsClimateMap({ areaId, refreshToken, presentation 
   const [context, setContext] = useState<AreaMapContext | null>(null)
   const [history, setHistory] = useState<AreaMapHistory | null>(null)
   const [observedNow, setObservedNow] = useState(() => Date.now())
-  const [mapView, setMapView] = useState<'2d' | '3d'>(presentation === 'overview' ? '2d' : '3d')
+  const [preferredMapView, setMapView] = useState<'2d' | '3d'>(presentation === 'overview' ? '2d' : '3d')
+  const mapView = only2D ? '2d' : preferredMapView
   const [timeMode, setTimeMode] = useState<ClimateTimeMode>('live')
   const [historyIndex, setHistoryIndex] = useState(0)
   const [historyError, setHistoryError] = useState('')
@@ -49,9 +52,9 @@ export default function ReadingsClimateMap({ areaId, refreshToken, presentation 
   const setMetric = onMetricChange ?? setOwnMetric
   const [colorMode, setColorMode] = useState<HeatmapColorMode>(() => {
     try {
-      return window.localStorage.getItem(colorModeStorageKey) === 'condition' ? 'condition' : 'contrast'
+      return window.localStorage.getItem(colorModeStorageKey) === 'contrast' ? 'contrast' : 'condition'
     } catch {
-      return 'contrast'
+      return 'condition'
     }
   })
   const [soilEcDepthCm, setSoilEcDepthCm] = useState<number | null>(() => {
@@ -69,17 +72,28 @@ export default function ReadingsClimateMap({ areaId, refreshToken, presentation 
   const [error, setError] = useState('')
   const [canvasReady, setCanvasReady] = useState(false)
   const contextRef = useRef<AreaMapContext | null>(null)
+  const optionsRef = useRef<HTMLDetailsElement>(null)
   const handleCanvasRenderReady = useCallback(() => setCanvasReady(true), [])
+
+  useEffect(() => {
+    function dismissOutside(event: PointerEvent) {
+      const options = optionsRef.current
+      if (options?.open && !event.composedPath().includes(options)) options.open = false
+    }
+    document.addEventListener('pointerdown', dismissOutside, true)
+    return () => document.removeEventListener('pointerdown', dismissOutside, true)
+  }, [])
 
   useEffect(() => {
     let cancelled = false
     const hasCurrentArea = contextRef.current?.area.id === areaId
-    const hasPreviousArea = Boolean(contextRef.current)
     void Promise.resolve().then(() => {
       if (cancelled) return
       setCanvasReady(false)
-      if (hasPreviousArea) setUpdating(true)
+      if (hasCurrentArea) setUpdating(true)
       else {
+        setUpdating(false)
+        setHistory(null)
         contextRef.current = null
         setContext(null)
         setStatus('loading')
@@ -263,6 +277,10 @@ export default function ReadingsClimateMap({ areaId, refreshToken, presentation 
 
   const overviewPresentation = presentation === 'overview'
 
+  useEffect(() => {
+    if (status === 'error' || (status === 'ready' && !context?.map)) onFloorHeatmap?.(null)
+  }, [status, context?.map, onFloorHeatmap])
+
   if (status === 'error') {
     return <div className="nc-climate-map-state" data-state="error" data-overview-heatmap-settled={presentation === 'overview' ? 'true' : undefined} aria-busy="false"><i className="fa-solid fa-triangle-exclamation" /><strong>{tx("Climate map could not be loaded")}</strong><span>{error}</span></div>
   }
@@ -300,16 +318,16 @@ export default function ReadingsClimateMap({ areaId, refreshToken, presentation 
 
   return <section className={`nc-live-climate-map ${overviewPresentation ? 'nc-overview-presentation' : ''}`} data-overview-heatmap-settled={overviewPresentation && canvasReady ? 'true' : undefined} aria-label={`${context.area.name} live climate map`}>
     <header className="nc-climate-toolbar">
-      {overviewPresentation ? <div className="nc-climate-area-navigation">{areaNavigation}</div> : <strong>{context.area.name}</strong>}
+      {areaNavigation ? <div className="nc-climate-area-navigation">{areaNavigation}</div> : !onFloorHeatmap && <strong>{context.area.name}</strong>}
       <div className="nc-climate-map-filters">
-        <label className="nc-climate-filter-control nc-climate-metric-control"><span className="sr-only">{tx("Metric")}</span><select value={selectedMetric} onChange={(event) => setMetric(event.target.value as MetricKey)}>{heatmapMetrics.map((key) => <option value={key} key={key}>{lithuanian ? METRICS[key].labelLt : METRICS[key].label}</option>)}</select></label>
+        {!onFloorHeatmap && <label className="nc-climate-filter-control nc-climate-metric-control"><span className="sr-only">{tx("Metric")}</span><select value={selectedMetric} onChange={(event) => setMetric(event.target.value as MetricKey)}>{heatmapMetrics.map((key) => <option value={key} key={key}>{lithuanian ? METRICS[key].labelLt : METRICS[key].label}</option>)}</select></label>}
         {selectedMetric === 'soil-ec' && availableSoilEcDepths.length ? <label className="nc-climate-filter-control nc-climate-depth"><span className="sr-only">{lithuanian ? 'Gylis' : 'Depth'}</span><select value={selectedSoilEcDepthCm} onChange={(event) => selectSoilEcDepth(Number(event.target.value))}>{availableSoilEcDepths.map((depthCm) => <option value={depthCm} key={depthCm}>{depthCm} cm</option>)}</select></label> : null}
-        <div className="nc-climate-view-mode" role="group" aria-label={lithuanian ? 'Žemėlapio vaizdas' : 'Map view'}>
+        {!only2D && <div className="nc-climate-view-mode" role="group" aria-label={lithuanian ? 'Žemėlapio vaizdas' : 'Map view'}>
           <button type="button" className={mapView === '2d' ? 'active' : ''} aria-pressed={mapView === '2d'} onClick={() => setMapView('2d')}>2D</button>
           <button type="button" className={mapView === '3d' ? 'active' : ''} aria-pressed={mapView === '3d'} onClick={() => { setObservedNow(Date.now()); setMapView('3d') }}>3D</button>
-        </div>
+        </div>}
         <button type="button" className="nc-climate-history-toggle" aria-pressed={timeMode === 'history'} disabled={!historyAvailable} title={historyError || undefined} onClick={() => selectTimeMode(timeMode === 'history' ? 'live' : 'history')}><i className={`fa-solid ${timeMode === 'history' ? 'fa-xmark' : 'fa-clock-rotate-left'}`} />{timeMode === 'history' ? lithuanian ? 'Grįžti į dabar' : 'Back to live' : lithuanian ? 'Istorija' : 'History'}</button>
-        <details className="nc-climate-options" onKeyDown={event=>{if(event.key==='Escape'){event.currentTarget.open=false;event.currentTarget.querySelector('summary')?.focus()}}}>
+        <details ref={optionsRef} className="nc-climate-options" onKeyDown={event=>{if(event.key==='Escape'){event.currentTarget.open=false;event.currentTarget.querySelector('summary')?.focus()}}}>
           <summary aria-label={lithuanian ? 'Žemėlapio nustatymai ir duomenys' : 'Map settings and data'} title={lithuanian ? 'Nustatymai ir duomenys' : 'Settings and data'}><i className="fa-solid fa-ellipsis" /></summary>
           <div className="nc-climate-options-panel">
             <strong>{lithuanian ? 'Spalvos' : 'Colours'}</strong>
@@ -354,9 +372,10 @@ export default function ReadingsClimateMap({ areaId, refreshToken, presentation 
         : null}
     {mapView === '3d' ? <Suspense fallback={<div className="nc-climate-map-state" aria-busy="true"><i className="fa-solid fa-spinner fa-spin" /><strong>{lithuanian ? 'Atveriamas erdvinis žemėlapis…' : 'Opening spatial map…'}</strong></div>}>
       <SpatialClimateMap key={context.area.id} context={context} history={history} index={timeMode === 'history' ? historyIndex : null} historyTime={historyFrame?.observedAt} metric={selectedMetric} colorMode={colorMode} soilEcDepthCm={selectedSoilEcDepthCm} at={historyFrameEnd ? Date.parse(historyFrameEnd) : observedNow} onReady={handleCanvasRenderReady} onFallback={() => setMapView('2d')} />
-    </Suspense> : <div className="nc-climate-map-canvas">
+    </Suspense> : <div className={onFloorHeatmap ? "nfm-floor-raster-status" : "nc-climate-map-canvas"}>
       <GreenhouseCanvas
         map={map}
+        onFloorHeatmap={onFloorHeatmap}
         mode="environment"
         readOnly
         showObjectNames={false}

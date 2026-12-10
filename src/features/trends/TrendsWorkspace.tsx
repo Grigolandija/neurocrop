@@ -7,11 +7,13 @@ import { ModalPortal } from '../../components/ModalPortal'
 import { getMetricDefinition } from '../../domain/metricRegistry'
 import { consumeTrendIntent, setDashboardContext, useDashboardState } from '../../state/dashboardStore'
 import { resolveTrendContext } from './resolveTrendContext'
-import { normalizeTrendPoints, numericTrendValue } from './trendData'
+import { normalizeTrendPoints, numericTrendValue, type NormalizedTrendPoint } from './trendData'
 import { installEChartsEngine } from '../../vendor/echartsEngine'
 import {
   buildNightIntervals,
   nightMarkAreaData,
+  aggregationLabel,
+  maximumMarker,
   renderTrendChart,
   type TrendDayNightSchedule,
 } from './sharedTrendChart'
@@ -24,7 +26,7 @@ type JsonRecord = Record<string, any>
 type RangeKey = '24h' | '7d' | '14d' | '30d'
 type TrendScope = 'section' | 'nodes'
 type ExportResolution = 'raw' | '5' | '10' | '60'
-type Point = { observedAt: string; value: number }
+type Point = NormalizedTrendPoint
 type Section = { id: string; name: string; areaId: string; areaName: string; profileId: string; available: Set<string>; measured: Set<string> }
 type NodeOption = { devEui: string; name: string; sectionId: string; transportStatus: string }
 type ReportingModeRecord = { occurredAt: string; devEui: string; mode: string; from: string; initial: boolean }
@@ -61,6 +63,18 @@ const rangeConfig: Record<RangeKey, { hours: number; stepMinutes: number; label:
   '14d': { hours: 336, stepMinutes: 60, label: 'Last 14 days' },
   '30d': { hours: 720, stepMinutes: 240, label: 'Last 30 days' },
 }
+function createHistoryWindow(sectionId: string, range: RangeKey, revision: number) {
+  const { hours, stepMinutes } = rangeConfig[range]
+  const end = new Date()
+  const params = { from: new Date(end.getTime() - hours * 3_600_000).toISOString(), to: end.toISOString(), stepMinutes }
+  return {
+    sectionId,
+    revision,
+    params,
+    load: (metric: string, devEui?: string) => neurocropApi.getHistory({ sectionId, metric, devEui, ...params, includeMaximum: 'true' }),
+  }
+}
+
 const exportResolutions: Array<{ key: ExportResolution; label: string; labelLt: string; detail: string; detailLt: string }> = [
   { key: 'raw', label: 'Original readings', labelLt: 'Originalūs matavimai', detail: 'Every received uplink', detailLt: 'Kiekvienas gautas uplink' },
   { key: '5', label: '5 minutes', labelLt: '5 minutės', detail: 'Latest value in interval', detailLt: 'Naujausia intervalo reikšmė' },
@@ -573,6 +587,7 @@ function TrendChart({ series, metric, target, range, dayNightSchedule, modeRecor
       series,
       target,
       rangeKey: range,
+      stepMinutes: rangeConfig[range].stepMinutes,
       dayNightSchedule,
     })
     if (!chart) return
@@ -597,7 +612,7 @@ function MultiMetricChart({ items, range, dayNightSchedule }: { items: MetricCha
       init?: (element: HTMLElement) => { setOption: (option: JsonRecord) => void; resize: () => void; dispose: () => void }
       getInstanceByDom?: (element: HTMLElement) => { dispose: () => void } | undefined
     } | undefined
-    const visibleItems = items.filter((item) => item.points.length > 1)
+    const visibleItems = items.filter((item) => item.points.some(point => Number.isFinite(point.value)))
     if (!ref.current || !visibleItems.length) return
     if (visibleItems.length === 1) {
       const item = visibleItems[0]
@@ -606,6 +621,7 @@ function MultiMetricChart({ items, range, dayNightSchedule }: { items: MetricCha
         series: [{ name: item.metric.label, color: item.color, points: item.points }],
         target: item.target,
         rangeKey: range,
+        stepMinutes: rangeConfig[range].stepMinutes,
         dayNightSchedule,
       })
       if (!singleChart) return
@@ -621,7 +637,7 @@ function MultiMetricChart({ items, range, dayNightSchedule }: { items: MetricCha
     const chart = echarts.init(ref.current)
     const stacked = visibleItems.length > 2
     const timestamps = visibleItems.flatMap((item) =>
-      item.points.map((point) => new Date(point.observedAt).getTime()).filter(Number.isFinite),
+      item.points.flatMap(point => point.rawMaximum ? [Date.parse(point.observedAt), Date.parse(point.rawMaximum.observedAt)] : [Date.parse(point.observedAt)]).filter(Number.isFinite),
     )
     const timestampExtent = finiteExtent(timestamps)
     const nightAreas = dayNightSchedule && timestampExtent
@@ -632,7 +648,7 @@ function MultiMetricChart({ items, range, dayNightSchedule }: { items: MetricCha
         ))
       : []
     const axisStyle = (item: MetricChartInput, index: number) => {
-      const values = item.points.map((point) => point.value)
+      const values = item.points.flatMap(point => point.rawMaximum ? [point.value, point.rawMaximum.value] : [point.value])
       const domain = item.target ? [...values, ...item.target] : values
       const [minimum, maximum] = finiteExtent(domain) || [0, 0]
       const padding = Math.max((maximum - minimum) * .12, 10 ** -item.metric.decimals * 4)
@@ -645,7 +661,7 @@ function MultiMetricChart({ items, range, dayNightSchedule }: { items: MetricCha
         min: axisMinimum,
         max: axisMaximum,
         splitNumber: stacked ? 3 : 4,
-        name: `${item.metric.short} (${item.metric.unit})`,
+        name: `${tx(item.metric.short)} (${item.metric.unit}) · ${aggregationLabel(rangeConfig[range].stepMinutes, item.metric.key)}`,
         nameLocation: 'middle',
         nameGap: 56,
         nameRotate: !stacked && index === 1 ? -90 : 90,
@@ -659,6 +675,7 @@ function MultiMetricChart({ items, range, dayNightSchedule }: { items: MetricCha
     const timeAxis = (index: number) => ({
       type: 'time',
       gridIndex: stacked ? index : 0,
+      max: timestampExtent && timestampExtent[1] > timestampExtent[0] ? timestampExtent[1] : undefined,
       boundaryGap: false,
       name: !stacked || index === visibleItems.length - 1 ? `Time (${range})` : '',
       nameLocation: 'middle',
@@ -700,6 +717,8 @@ function MultiMetricChart({ items, range, dayNightSchedule }: { items: MetricCha
       xAxis: stacked ? visibleItems.map((_, index) => timeAxis(index)) : timeAxis(0),
       yAxis: visibleItems.map(axisStyle),
       series: visibleItems.map((item, index) => {
+        const peak = item.points.find(point => point.rawMaximum)?.rawMaximum
+        const rightHalf = Boolean(peak && timestampExtent && Date.parse(peak.observedAt) >= (timestampExtent[0] + timestampExtent[1]) / 2)
         const areas = [
           ...(stacked || index === 0 ? nightAreas : []),
           ...(item.target
@@ -714,7 +733,7 @@ function MultiMetricChart({ items, range, dayNightSchedule }: { items: MetricCha
           type: 'line',
           xAxisIndex: stacked ? index : 0,
           yAxisIndex: index,
-          showSymbol: false,
+          showSymbol: item.points.filter(point => Number.isFinite(point.value)).length === 1,
           smooth: false,
           connectNulls: false,
           animation: false,
@@ -722,6 +741,7 @@ function MultiMetricChart({ items, range, dayNightSchedule }: { items: MetricCha
           emphasis: { focus: 'series' },
           tooltip: { valueFormatter: (value: unknown) => `${format(Number(value), item.metric)} ${item.metric.unit}` },
           data: item.points.map((point) => [new Date(point.observedAt).getTime(), Number.isFinite(point.value) ? point.value : null]),
+          markPoint: maximumMarker(peak, item.metric, item.color, rightHalf),
           markArea: areas.length ? { silent: true, data: areas } : undefined,
           markLine: item.target ? {
             silent: true,
@@ -757,7 +777,7 @@ function MultiMetricChart({ items, range, dayNightSchedule }: { items: MetricCha
 export default function TrendsWorkspace() {
   const { search } = useLocation()
   const focusedId = new URLSearchParams(search).get('node')?.toLowerCase() || ''
-  return <TrendWorkspaceView key={focusedId} focusedId={focusedId} />
+  return <TrendWorkspaceView key={search} focusedId={focusedId} />
 }
 
 function TrendWorkspaceView({ focusedId }: { focusedId: string }) {
@@ -767,23 +787,27 @@ function TrendWorkspaceView({ focusedId }: { focusedId: string }) {
   const lithuanian = language === 'lt'
   const locale = lithuanian ? 'lt-LT' : 'en-GB'
   const dashboardState = useDashboardState()
+  const query = new URLSearchParams(location.search)
+  const linkedArea = query.get('area') || ''
+  const linkedSection = query.get('section') || ''
+  const linkedMetric = metrics.find(item => item.key === query.get('metric'))?.key
   const [stored] = useState(() => loadStoredSelection())
   const [sections, setSections] = useState<Section[]>([])
   const [nodes, setNodes] = useState<NodeOption[]>([])
   const [profiles, setProfiles] = useState<JsonRecord[]>([])
-  const [areaId, setAreaId] = useState(String(dashboardState.context.areaId || stored.areaId || ''))
-  const [sectionId, setSectionId] = useState(String(dashboardState.context.sectionId || stored.sectionId || ''))
-  const [metricKey, setMetricKey] = useState(String(stored.metricKey || 'airTemp'))
+  const [areaId, setAreaId] = useState(String(linkedArea || dashboardState.context.areaId || stored.areaId || ''))
+  const [sectionId, setSectionId] = useState(String(linkedSection || (!linkedArea && (dashboardState.context.sectionId || stored.sectionId)) || ''))
+  const [metricKey, setMetricKey] = useState(String(linkedMetric || stored.metricKey || 'airTemp'))
   const [secondaryMetricKeys, setSecondaryMetricKeys] = useState<string[]>(
-    Array.isArray(stored.secondaryMetricKeys) ? stored.secondaryMetricKeys.map(String).slice(0, 2) : [],
+    !linkedMetric && Array.isArray(stored.secondaryMetricKeys) ? stored.secondaryMetricKeys.map(String).slice(0, 2) : [],
   )
   const [range, setRange] = useState<RangeKey>(['24h', '7d', '14d', '30d'].includes(stored.range) ? stored.range : '24h')
-  const [scope, setScope] = useState<TrendScope>(Boolean(focusedId) || stored.scope === 'nodes' ? 'nodes' : 'section')
+  const [scope, setScope] = useState<TrendScope>(Boolean(focusedId) || (!linkedMetric && stored.scope === 'nodes') ? 'nodes' : 'section')
   const [recentSectionIds, setRecentSectionIds] = useState<string[]>(Array.isArray(stored.recentSectionIds) ? stored.recentSectionIds.map(String).slice(0, 5) : [])
   const [compare, setCompare] = useState(false)
   const [comparisonIds, setComparisonIds] = useState<string[]>([])
   const [selectedNodeIds, setSelectedNodeIds] = useState<string[]>(
-    focusedId ? [focusedId] : Array.isArray(stored.selectedNodeIds) ? stored.selectedNodeIds.map(String).slice(0, 5) : [],
+    focusedId ? [focusedId] : !linkedMetric && Array.isArray(stored.selectedNodeIds) ? stored.selectedNodeIds.map(String).slice(0, 5) : [],
   )
   const [showSectionAggregate, setShowSectionAggregate] = useState(!focusedId && stored.showSectionAggregate !== false)
   const nodeSelectRef = useRef<HTMLDetailsElement>(null)
@@ -838,7 +862,29 @@ function TrendWorkspaceView({ focusedId }: { focusedId: string }) {
   )
   const sectionNodeKey = sectionNodes.map((node) => node.devEui).join(',')
   const contextRetry = focusedId && !inventoryLoaded ? refreshToken : 0
-  const availableMetrics = metrics.filter((metric) => selectedSection?.available.has(metric.key))
+  const historySectionId = selectedSection?.id || ''
+  const historyWindow = useMemo(() => createHistoryWindow(historySectionId, range, refreshToken), [historySectionId, range, refreshToken])
+  const ecNodes = focusedId || (scope === 'nodes' && !showSectionAggregate
+    ? sectionNodes.filter(node => selectedNodeIds.includes(node.devEui)).map(node => node.devEui).sort().join(',')
+    : '')
+  const [ecHistory, setEcHistory] = useState<{ window: typeof historyWindow; nodes: string; measured: boolean } | null>(null)
+  useEffect(() => {
+    if (!historyWindow.sectionId) return
+    let active = true
+    // A probe excluded from crop scoring may still have measured history.
+    Promise.allSettled(ecNodes.split(',').map(id => historyWindow.load('soilEc', id || undefined)))
+      .then(results => {
+        if (!active) return
+        const measured = results.some(result => result.status === 'fulfilled'
+          && historyPoints(result.value as JsonRecord).some(point => Number.isFinite(point.value)))
+        setEcHistory({ window: historyWindow, nodes: ecNodes, measured })
+      })
+    return () => { active = false }
+  }, [historyWindow, ecNodes])
+  const ecReady = ecHistory?.window === historyWindow && ecHistory.nodes === ecNodes
+  const availableMetrics = metrics.filter(metric => metric.key === 'soilEc'
+    ? (ecReady && ecHistory.measured) || selectedSection?.available.has('soilEc') || activeMetricKeys.includes('soilEc')
+    : selectedSection?.available.has(metric.key))
   const exportAvailableMetricKeys = useMemo(() => {
     const available = new Set<string>()
     if (exportMap.status === 'ready') {
@@ -917,10 +963,10 @@ function TrendWorkspaceView({ focusedId }: { focusedId: string }) {
         || nextSections[0]
       setAreaId(initialSection.areaId)
       setSectionId(initialSection.id)
-      if (!initialSection.available.has(metricKey)) {
+      if (!linkedMetric && metricKey !== 'soilEc' && !initialSection.available.has(metricKey)) {
         setMetricKey(metrics.find((metric) => initialSection.available.has(metric.key))?.key || 'airTemp')
       }
-      setSecondaryMetricKeys((current) => current.filter((key) => initialSection.available.has(key)).slice(0, 2))
+      setSecondaryMetricKeys((current) => current.filter((key) => key === 'soilEc' || initialSection.available.has(key)).slice(0, 2))
     }
     async function hydrateContext() {
       try {
@@ -946,7 +992,7 @@ function TrendWorkspaceView({ focusedId }: { focusedId: string }) {
         // Newly provisioned Area scopes can be empty while an optional group holds the Nodes.
         // Prefer an assigned scope for automatic selection; explicit selections still win.
         const preferredSections=[...nextSections].sort((left,right)=>Number(assignedScopes.has(right.id))-Number(assignedScopes.has(left.id)))
-        applyWorkspaceContext(preferredSections, nextProfiles, '', nextNodes.find(node => node.devEui === focusedId)?.sectionId)
+        applyWorkspaceContext(preferredSections, nextProfiles, linkedArea, nextNodes.find(node => node.devEui === focusedId)?.sectionId || linkedSection)
         setInventoryLoaded(true)
         setError('')
         setNodes(nextNodes)
@@ -988,7 +1034,7 @@ function TrendWorkspaceView({ focusedId }: { focusedId: string }) {
   }, [exportOpen, selectedSection, focusedId])
 
   useEffect(() => {
-    if (focusedId) return
+    if (focusedId || linkedArea || linkedSection) return
     const nextAreaId = dashboardState.context.areaId
     const nextSectionId = dashboardState.context.sectionId
     if (!nextAreaId && !nextSectionId) return
@@ -997,7 +1043,7 @@ function TrendWorkspaceView({ focusedId }: { focusedId: string }) {
       setAreaId((current) => current === next.areaId ? current : next.areaId)
       setSectionId((current) => current === next.sectionId ? current : next.sectionId)
     })
-  }, [dashboardState.context.areaId, dashboardState.context.sectionId, sections, focusedId])
+  }, [dashboardState.context.areaId, dashboardState.context.sectionId, sections, focusedId, linkedArea, linkedSection])
 
   useEffect(() => {
     if (!focusedId && location.pathname === '/history' && (areaId || sectionId)) {
@@ -1018,14 +1064,14 @@ function TrendWorkspaceView({ focusedId }: { focusedId: string }) {
 
   useEffect(() => {
     const intent = dashboardState.trendIntent
-    if (focusedId || !intent) return
+    if (focusedId || linkedMetric || !intent) return
     queueMicrotask(() => {
       if (intent.areaId) setAreaId(String(intent.areaId))
       if (intent.sectionId) setSectionId(String(intent.sectionId))
       if (intent.metricKey) setMetricKey(String(intent.metricKey))
       consumeTrendIntent()
     })
-  }, [dashboardState.trendIntent, focusedId])
+  }, [dashboardState.trendIntent, focusedId, linkedMetric])
 
   useEffect(() => {
     if (!selectedSection) {
@@ -1039,9 +1085,6 @@ function TrendWorkspaceView({ focusedId }: { focusedId: string }) {
       })
       return
     }
-    const config = rangeConfig[range]
-    const to = new Date()
-    const from = new Date(to.getTime() - config.hours * 60 * 60 * 1000)
     const requestedMetricKeys = compare || scope === 'nodes' ? [metricKey] : activeMetricKeys
     let active = true
     queueMicrotask(() => {
@@ -1052,13 +1095,7 @@ function TrendWorkspaceView({ focusedId }: { focusedId: string }) {
       setAnalytics(null)
     })
     const historiesPromise = Promise.all(
-      (focusedId ? [] : requestedMetricKeys).map((key) => neurocropApi.getHistory({
-        sectionId: selectedSection.id,
-        metric: key,
-        from: from.toISOString(),
-        to: to.toISOString(),
-        stepMinutes: config.stepMinutes,
-      }).then((payload) => {
+      (focusedId ? [] : requestedMetricKeys).map((key) => historyWindow.load(key).then((payload) => {
         const response = payload as JsonRecord
         return [key, {
           points: historyPoints(response),
@@ -1074,7 +1111,7 @@ function TrendWorkspaceView({ focusedId }: { focusedId: string }) {
       setMetricHistories(nextHistories)
       setMetricAggregations(nextAggregations)
       setPoints(nextPoints)
-      setStatus(requestedMetricKeys.some((key) => (nextHistories[key]?.length || 0) > 1) ? 'ready' : 'empty')
+      setStatus(requestedMetricKeys.some((key) => nextHistories[key]?.some(point => Number.isFinite(point.value))) ? 'ready' : 'empty')
       setUpdatedAt(new Date())
     }).catch((reason) => {
       if (!active) return
@@ -1088,9 +1125,7 @@ function TrendWorkspaceView({ focusedId }: { focusedId: string }) {
     neurocropApi.getSectionAnalytics({
       sectionId: selectedSection.id,
       metric: metricKey,
-      from: from.toISOString(),
-      to: to.toISOString(),
-      stepMinutes: config.stepMinutes,
+      ...historyWindow.params,
       includeReportingModes: scope === 'nodes' && selectedNodeIds.length > 0 ? 'true' : undefined,
     }).then((analyticsPayload) => {
       if (active) setAnalytics(analyticsPayload as JsonRecord)
@@ -1100,7 +1135,7 @@ function TrendWorkspaceView({ focusedId }: { focusedId: string }) {
     return () => { active = false }
   // metricSelectionKey intentionally represents the complete ordered metric selection.
   // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [compare, metricKey, metricSelectionKey, range, refreshToken, scope, selectedSection])
+  }, [compare, metricKey, metricSelectionKey, historyWindow, focusedId, scope, selectedSection])
 
   useEffect(() => {
     if (focusedId || !selectedSection) return
@@ -1144,6 +1179,7 @@ function TrendWorkspaceView({ focusedId }: { focusedId: string }) {
       areaId: selectedSection.areaId,
       metric: metricKey,
       sectionIds: comparisonIds.join(','),
+      includeMaximum: 'true',
       from: from.toISOString(),
       to: to.toISOString(),
       stepMinutes: config.stepMinutes,
@@ -1155,7 +1191,7 @@ function TrendWorkspaceView({ focusedId }: { focusedId: string }) {
         color: chartColors[index % chartColors.length],
       }))
       setComparison(series)
-      setComparisonStatus(series.filter((item) => item.points.length > 1).length >= 2 ? 'ready' : 'empty')
+      setComparisonStatus(series.filter((item) => item.points.some(point => Number.isFinite(point.value))).length >= 2 ? 'ready' : 'empty')
       setUpdatedAt(new Date())
     }).catch((reason) => {
       if (!active) return
@@ -1168,7 +1204,7 @@ function TrendWorkspaceView({ focusedId }: { focusedId: string }) {
 
   useEffect(() => {
     if (!selectedSection) return
-    const eligible = sections.filter((section) => section.areaId === selectedSection.areaId && section.available.has(metricKey))
+    const eligible = sections.filter((section) => section.areaId === selectedSection.areaId && (section.available.has(metricKey) || (section.id === selectedSection.id && metricKey === 'soilEc')))
     let active = true
     queueMicrotask(() => {
       if (!active) return
@@ -1223,9 +1259,6 @@ function TrendWorkspaceView({ focusedId }: { focusedId: string }) {
       })
       return
     }
-    const config = rangeConfig[range]
-    const to = new Date()
-    const from = new Date(to.getTime() - config.hours * 60 * 60 * 1000)
     const selectedNodes = sectionNodes.filter((node) => selectedNodeIds.includes(node.devEui)).slice(0, 5)
     let active = true
     queueMicrotask(() => {
@@ -1233,14 +1266,7 @@ function TrendWorkspaceView({ focusedId }: { focusedId: string }) {
       setNodeHistoryLoading(true)
       setNodeHistoryError('')
     })
-    Promise.all(selectedNodes.map((node, index) => neurocropApi.getHistory({
-      sectionId: selectedSection.id,
-      devEui: node.devEui,
-      metric: metricKey,
-      from: from.toISOString(),
-      to: to.toISOString(),
-      stepMinutes: config.stepMinutes,
-    }).then((payload) => {
+    Promise.all(selectedNodes.map((node, index) => historyWindow.load(metricKey, node.devEui).then((payload) => {
       const response = payload as JsonRecord
       const responseDevEui = text(response.devEui).trim().toLowerCase()
       const aggregation = text(response.aggregation)
@@ -1278,12 +1304,12 @@ function TrendWorkspaceView({ focusedId }: { focusedId: string }) {
       setNodeHistoryLoading(false)
     })
     return () => { active = false }
-  }, [metricKey, range, refreshToken, scope, sectionNodes, selectedNodeIds, selectedSection])
+  }, [metricKey, historyWindow, scope, sectionNodes, selectedNodeIds, selectedSection])
 
   const values = points.map((point) => point.value).filter(Number.isFinite)
   const current = values.at(-1) ?? null
   const first = values[0] ?? null
-  const delta = current !== null && first !== null ? current - first : null
+  const delta = values.length > 1 && current !== null && first !== null ? current - first : null
   const valueExtent = finiteExtent(values)
   const minimum = valueExtent?.[0] ?? null
   const maximum = valueExtent?.[1] ?? null
@@ -1312,7 +1338,7 @@ function TrendWorkspaceView({ focusedId }: { focusedId: string }) {
     : compare && comparison.length > 1
       ? comparison
       : [sectionSeries]
-  const chartHasData = chartSeries.some((series) => series.points.length > 1)
+  const chartHasData = chartSeries.some((series) => series.points.some(point => Number.isFinite(point.value)))
   const chartStatus: LoadState = scope === 'nodes'
     ? status === 'loading' || nodeHistoryLoading
       ? 'loading'
@@ -1338,7 +1364,7 @@ function TrendWorkspaceView({ focusedId }: { focusedId: string }) {
       ? tx("At least two Sections need measured points in this period.")
       : scope === 'nodes'
         ? tx("Choose different Nodes, parameter, or period.")
-        : tx("At least two measured points are required to draw a trend."))
+        : tx("No measurements in the selected period."))
   const metricChartItems = useMemo(() => activeMetricKeys.map((key, index) => {
     const metric = metrics.find((item) => item.key === key) || metrics[0]
     return {
@@ -1349,7 +1375,7 @@ function TrendWorkspaceView({ focusedId }: { focusedId: string }) {
     }
   }), [activeMetricKeys, metricHistories, profiles, selectedSection?.profileId])
   function activateSection(section: Section, remember: boolean) {
-    const nextMetricKey = section.available.has(metricKey)
+    const nextMetricKey = metricKey === 'soilEc' || section.available.has(metricKey)
       ? metricKey
       : metrics.find((metric) => section.available.has(metric.key))?.key || metricKey
     setAreaId(section.areaId)
@@ -1357,7 +1383,7 @@ function TrendWorkspaceView({ focusedId }: { focusedId: string }) {
     setDashboardContext({ areaId: section.areaId, sectionId: section.id })
     if (remember) setRecentSectionIds((current) => [section.id, ...current.filter((id) => id !== section.id)].slice(0, 5))
     if (nextMetricKey !== metricKey) setMetricKey(nextMetricKey)
-    setSecondaryMetricKeys((current) => current.filter((key) => section.available.has(key) && key !== nextMetricKey).slice(0, 2))
+    setSecondaryMetricKeys((current) => current.filter((key) => (key === 'soilEc' || section.available.has(key)) && key !== nextMetricKey).slice(0, 2))
     setSelectedNodeIds([])
     setShowSectionAggregate(true)
     setScope('section')
@@ -1406,7 +1432,7 @@ function TrendWorkspaceView({ focusedId }: { focusedId: string }) {
   }
 
   function applyMetricPreset(preset: string[]) {
-    const available = preset.filter((key) => selectedSection?.available.has(key)).slice(0, 3)
+    const available = preset.filter(key => availableMetrics.some(metric => metric.key === key)).slice(0, 3)
     if (!available.length) return
     setMetricKey(available[0])
     setSecondaryMetricKeys(available.slice(1))
@@ -1516,7 +1542,7 @@ function TrendWorkspaceView({ focusedId }: { focusedId: string }) {
       </div>
     </header>
 
-    <section className={"nc-trends-context" + (focusedId ? " nc-focused-period" : "")}>
+    <section className={"nc-trends-context" + (focusedId ? " nc-focused-period" : displayedAreaSections.length <= 1 ? " nc-trends-one-group" : "")}>
       {!focusedId && <><label>
         <span>{tx("Area")}</span>
         {areas.length
@@ -1529,8 +1555,8 @@ function TrendWorkspaceView({ focusedId }: { focusedId: string }) {
             </select>
           : <span className="nc-trends-select-skeleton" aria-label={tx("Preparing Area selection")} />}
       </label>
-      <label>
-        <span>{tx("Area / group")}</span>
+      {displayedAreaSections.length > 1 && <label>
+        <span>{lithuanian ? "Auginimo grupė" : "Growing group"}</span>
         {displayedAreaSections.length
           ? <select
               aria-label={tx("Select Area or group")}
@@ -1540,7 +1566,7 @@ function TrendWorkspaceView({ focusedId }: { focusedId: string }) {
               {displayedAreaSections.map((section) => <option value={section.id} key={section.id}>{section.name}</option>)}
             </select>
           : <span className="nc-trends-select-skeleton" aria-label={tx("Preparing Section selection")} />}
-      </label></>}
+      </label>}</>}
       <div className="nc-trends-range" role="group" aria-label={tx("Trend period")}>{(Object.keys(rangeConfig) as RangeKey[]).map((key) => <button type="button" className={range === key ? 'active' : ''} onClick={() => setRange(key)} key={key}>{key}</button>)}</div>
       {!focusedId && <><details className="nc-trends-node-select" ref={nodeSelectRef} onToggle={(event) => setNodeMenuOpen(event.currentTarget.open)}>
         <summary>
@@ -1592,10 +1618,10 @@ function TrendWorkspaceView({ focusedId }: { focusedId: string }) {
 
     <section className="nc-trends-metric-controls">
       <div className="nc-trends-metric-presets">
-        <span>{focusedId ? tx('Metric') : scope === 'nodes' ?tx("Select one parameter to compare between nodes") : compare ?tx("Select one parameter for comparison") : `Select up to 3 parameters · ${activeMetricKeys.length}/3 selected`}</span>
+        <span>{focusedId ? tx('Metric') : scope === 'nodes' ?tx("Select one parameter to compare between nodes") : compare ?tx("Select one parameter for comparison") : lithuanian ? `Pasirinkite iki 3 parametrų · pasirinkta ${activeMetricKeys.length}/3` : `Select up to 3 parameters · ${activeMetricKeys.length}/3 selected`}</span>
         {scope === 'section' && !compare ? <div>
           <button type="button" onClick={() => applyMetricPreset(['airTemp', 'humidity', 'vpd'])}>{tx("Climate")}</button>
-          <button type="button" onClick={() => applyMetricPreset(['soilMoisture', 'ec', 'ph'])}>{tx("Root zone")}</button>
+          <button type="button" disabled={!ecReady} onClick={() => applyMetricPreset(['soilMoisture', 'soilEc', 'ec', 'ph'])}>{tx("Root zone")}</button>
         </div> : null}
       </div>
       <nav className="nc-trends-metrics" aria-label={tx("Metric")}>{(availableMetrics.length ? availableMetrics : metrics.slice(0, 4)).map((metric) => {
@@ -1610,10 +1636,10 @@ function TrendWorkspaceView({ focusedId }: { focusedId: string }) {
       })}</nav>
     </section>
 
-    {compare ? <section className="nc-trends-comparison-picker"><div><strong>{tx("Compare Sections")}</strong><span>{tx("Select 2–6 Sections in")} {selectedSection?.areaName}.</span></div><div>{sections.filter((section) => section.areaId === selectedSection?.areaId && section.available.has(metricKey)).map((section) => <label key={section.id}><input type="checkbox" checked={comparisonIds.includes(section.id)} onChange={() => toggleComparison(section.id)} /><span>{section.name}</span></label>)}</div></section> : null}
+    {compare ? <section className="nc-trends-comparison-picker"><div><strong>{tx("Compare Sections")}</strong><span>{tx("Select 2–6 Sections in")} {selectedSection?.areaName}.</span></div><div>{sections.filter((section) => section.areaId === selectedSection?.areaId && (section.available.has(metricKey) || (section.id === selectedSection?.id && metricKey === 'soilEc'))).map((section) => <label key={section.id}><input type="checkbox" checked={comparisonIds.includes(section.id)} onChange={() => toggleComparison(section.id)} /><span>{section.name}</span></label>)}</div></section> : null}
     {showSingleSectionAnalysis ? <section className="nc-trends-kpis">
-      <article><small>{tx("Current")}</small><strong>{format(current, selectedMetric)} <em>{selectedMetric.unit}</em></strong><span>{target ? `Target ${format(target[0], selectedMetric)}–${format(target[1], selectedMetric)} ${selectedMetric.unit}` :tx("Target not configured")}</span></article>
-      <article data-tone={delta === null ? 'neutral' : 'info'}><small>{tx("Period change")}</small><strong>{delta === null ? '—' : `${delta > 0 ? '+' : ''}${format(delta, selectedMetric)}`} <em>{delta === null ? '' : selectedMetric.unit}</em></strong><span>{rangeConfig[range].label}</span></article>
+      <article><small>{tx("Current")}</small><strong>{format(current, selectedMetric)} <em>{selectedMetric.unit}</em></strong><span>{target ? `${lithuanian ? "Tikslas" : "Target"} ${format(target[0], selectedMetric)}–${format(target[1], selectedMetric)} ${selectedMetric.unit}` :tx("Target not configured")}</span></article>
+      <article data-tone={delta === null ? 'neutral' : 'info'}><small>{tx("Period change")}</small><strong>{delta === null ? '—' : `${delta > 0 ? '+' : ''}${format(delta, selectedMetric)}`} <em>{delta === null ? '' : selectedMetric.unit}</em></strong><span>{lithuanian ? (range === "24h" ? "Pastarosios 24 val." : "Pastarosios " + range.slice(0,-1) + " d.") : rangeConfig[range].label}</span></article>
       <article><small>{tx("Observed range")}</small><strong>{format(minimum, selectedMetric)}–{format(maximum, selectedMetric)} <em>{selectedMetric.unit}</em></strong><span>{tx("Minimum to maximum")}</span></article>
       <article data-tone={targetPct === null ? 'neutral' : targetPct >= 80 ? 'good' : targetPct >= 50 ? 'watch' : 'critical'}><small>{tx("Time in target")}</small><strong>{targetPct === null ? '—' : `${targetPct}%`}</strong><span>{coveragePct === null ?tx("No coverage result") : `${coveragePct}% ${tx("data coverage")}`}</span></article>
     </section> : null}
@@ -1635,6 +1661,7 @@ function TrendWorkspaceView({ focusedId }: { focusedId: string }) {
               ? <TrendChartErrorBoundary key={`${selectedSection.id}-${metricSelectionKey}-${range}-${refreshToken}`}><MultiMetricChart items={metricChartItems} range={range} dayNightSchedule={dayNightSchedule} /></TrendChartErrorBoundary>
               : <TrendChartErrorBoundary key={`${selectedSection.id}-${metricSelectionKey}-${range}-${refreshToken}-single`}><TrendChart series={chartSeries} metric={selectedMetric} target={chartTarget} range={range} dayNightSchedule={chartDayNightSchedule} /></TrendChartErrorBoundary>
           : <div className="nc-trends-empty" data-state={chartStatus}><i className={`fa-solid ${chartStatus === 'loading' ? 'fa-spinner fa-spin' : chartStatus === 'error' ? 'fa-triangle-exclamation' : 'fa-chart-line'}`} /><strong>{chartEmptyTitle}</strong><span>{chartEmptyDetail}</span></div>}
+        {chartStatus === 'ready' && <p className="nc-trend-preview-note">{tx('MAX marks the highest individual reading in the selected period.')}</p>}
         {scope === 'nodes' && chartStatus === 'ready' && reportingModeFrom && reportingModeTo
           ? <ReportingModeTimeline records={reportingModes} nodes={selectedModeNodes} from={reportingModeFrom} to={reportingModeTo} lithuanian={lithuanian} locale={locale} />
           : null}
