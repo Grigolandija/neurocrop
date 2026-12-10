@@ -30,6 +30,7 @@ export default function FarmPlanWorkspace(){
   const [loading,setLoading]=useState(true),[saving,setSaving]=useState(false),[retry,setRetry]=useState(0)
   const [unassignedNodes,setUnassignedNodes]=useState<AreaMapNode[]>([]),[inventoryError,setInventoryError]=useState('')
   const savingRef=useRef(false)
+  const discardedDraft=useRef(false)
   const history=useRef<FarmEditorHistory>(null)
   const [editorEpoch,setEditorEpoch]=useState(0)
   const [draftError,setDraftError]=useState(''),[reloadRequested,setReloadRequested]=useState(false),[saveFailed,setSaveFailed]=useState(false),[pendingField,setPendingField]=useState(false)
@@ -51,6 +52,7 @@ export default function FarmPlanWorkspace(){
     let active=true
     farmPlanRepository.load().then(value=>{
       if(!active)return
+      discardedDraft.current=false
       let next=editableFarmPlan(value.plan),draftRevision=value.revision,restoredSelection:string|null=null
       let loadedMaps:FarmMaps=Object.fromEntries((value.layouts || []).map(l=>[l.areaId,l.map]))
       let loadedBases:LayoutBases=Object.fromEntries((value.layouts || []).map(l=>[l.areaId,{revision:l.revision,signature:layoutSignature(l.map)}]))
@@ -104,11 +106,11 @@ export default function FarmPlanWorkspace(){
     return ()=>{active=false}
   },[savedSelectedId,contextRetry])
   const preserveDraft=useCallback(()=>{
-    if(!context?.permissions.canEdit || !plan)return
+    if(discardedDraft.current || !context?.permissions.canEdit || !plan)return true
     try{
       writeFarmDraft(sessionStorage,context.draftScope,dirty ? {revision:expectedRevision,plan,layouts:maps,layoutBases:bases,selectedAreaId,replaceDrawing} : null)
-      setDraftError('')
-    }catch{setDraftError(lt ? 'Vietinio juodraščio išsaugoti nepavyko. Prieš uždarydami išsaugokite serveryje arba atsisiųskite brėžinį.' : 'The local draft could not be saved. Save to the server or download your drawing before closing.')}
+      setDraftError('');return true
+    }catch{setDraftError(lt ? 'Vietinio juodraščio išsaugoti nepavyko. Prieš uždarydami išsaugokite serveryje arba atsisiųskite brėžinį.' : 'The local draft could not be saved. Save to the server or download your drawing before closing.');return false}
   },[context,plan,dirty,expectedRevision,maps,bases,selectedAreaId,lt,replaceDrawing])
   useEffect(()=>{
     let active=true
@@ -117,13 +119,17 @@ export default function FarmPlanWorkspace(){
   },[preserveDraft])
   useEffect(()=>{
     if(!dirty && !saving)return
-    const warn=(event:BeforeUnloadEvent)=>{preserveDraft();event.preventDefault();event.returnValue=''}
+    const warn=(event:BeforeUnloadEvent)=>{if(discardedDraft.current)return;preserveDraft();event.preventDefault();event.returnValue=''}
     const hide=()=>{if(document.visibilityState==='hidden')preserveDraft()}
     window.addEventListener('beforeunload',warn);document.addEventListener('visibilitychange',hide)
     return ()=>{window.removeEventListener('beforeunload',warn);document.removeEventListener('visibilitychange',hide)}
   },[dirty,saving,preserveDraft])
+  function clearDraft(){
+    if(context)writeFarmDraft(sessionStorage,context.draftScope,null)
+    discardedDraft.current=true
+  }
   function reloadServer(){
-    if(context)try{writeFarmDraft(sessionStorage,context.draftScope,null)}catch{/* Loading the server is still possible when storage is blocked. */}
+    try{clearDraft()}catch{/* Loading the server is still possible when storage is blocked. */}
     setPendingField(false);setReloadRequested(false);setLoading(true);setPlan(null);setContext(null);setMaps({});setBases({});setNodeContext(undefined);setNotice('');setError('');setSaveFailed(false);setDraftError('');setRetry(value=>value+1)
   }
   function downloadDraft(){
@@ -249,7 +255,7 @@ export default function FarmPlanWorkspace(){
         }} />}{!selectedAreaId && <button type="button" onClick={()=>navigate('/areas')}>{lt ? 'Zonų sąrašas' : 'Area list'}</button>}</div></header>
     {error && <div className="nc-farm-feedback" role="alert"><span>{error}</span>{plan && <button type="button" onClick={downloadDraft}>{lt ? 'Atsisiųsti savo brėžinį' : 'Download your draft'}</button>}<button type="button" disabled={saving} onClick={()=>dirty ? setReloadRequested(true) : reloadServer()}>{lt ? 'Atverti serverio versiją' : 'Load server version'}</button><small>{lt ? 'Pirmiausia atsisiųskite juodraštį: serverio versija pakeis neišsaugotus pakeitimus.' : 'Download your draft first: loading the server version replaces unsaved changes.'}</small></div>}
     {draftError && <div className="nc-farm-feedback" role="alert"><span>{draftError}</span><button type="button" onClick={downloadDraft}>{lt ? 'Atsisiųsti juodraštį' : 'Download draft'}</button></div>}
-    <FarmNavigationGuard dirty={dirty} saving={saving} canSave={!!context?.permissions.canEdit && expectedRevision===context.revision} lt={lt} onSave={save} onPreserve={preserveDraft} onDiscard={()=>{if(context)writeFarmDraft(sessionStorage,context.draftScope,null)}} onDownload={downloadDraft} />
+    <FarmNavigationGuard dirty={dirty} saving={saving} canSave={!!context?.permissions.canEdit && expectedRevision===context.revision} lt={lt} onSave={save} onPreserve={preserveDraft} onDiscard={clearDraft} onDownload={downloadDraft} />
     {reloadRequested && <FarmUnsavedDialog lt={lt} mode="reload" busy={saving} canSave={false} onStay={()=>setReloadRequested(false)} onLeave={reloadServer} onSave={save} onDownload={downloadDraft} />}
     {notice && <p className="nc-farm-notice" role="status">{notice}<button type="button" onClick={()=>setNotice('')} aria-label={lt ? 'Uždaryti pranešimą' : 'Dismiss notification'}><i className="fa-solid fa-xmark" /></button></p>}
     {loading ? <div className="nc-farm-loading" role="status">{lt ? 'Kraunamas planas…' : 'Loading plan…'}</div> : context && plan ? <>
