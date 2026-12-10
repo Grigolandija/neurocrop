@@ -416,6 +416,61 @@ async function openMappedFarm(page: Page, hasFarmPlan = true) {
   return session
 }
 
+for (const layer of ['Equipment', '2D heatmap']) {
+  test(`Overview orbits the pressed area or the whole farm in ${layer}`, async ({page}) => {
+    await openMappedFarm(page)
+    const scene=page.locator('.nc-farm-scene')
+    const outlines=scene.locator('.nc-farm-zone-outlines polygon')
+    await page.getByRole('group',{name:'Whole farm view'}).getByRole('button',{name:layer,exact:true}).click()
+    await expect(scene.getByRole('button',{name:'Fit view'})).toBeEnabled()
+    await scene.scrollIntoViewIfNeeded()
+    const zoom=scene.getByRole('slider',{name:'Map zoom'})
+    await zoom.fill('120')
+    const frame=()=>scene.evaluate(async host=>{
+      await new Promise<void>(resolve=>requestAnimationFrame(()=>requestAnimationFrame(()=>resolve())))
+      const rings=Array.from(host.querySelectorAll<SVGPolygonElement>('polygon'),p=>Array.from(p.points))
+      const box=host.getBoundingClientRect()
+      // The diagonals of each projected rectangle intersect at its physical centre.
+      function center(a:DOMPoint,b:DOMPoint,c:DOMPoint,d:DOMPoint) {
+        const vx=c.x-a.x,vy=c.y-a.y,wx=d.x-b.x,wy=d.y-b.y
+        const t=((b.x-a.x)*wy-(b.y-a.y)*wx)/(vx*wy-vy*wx)
+        return {x:box.x+a.x+t*vx,y:box.y+a.y+t*vy}
+      }
+      return {room:center(rings[0][0],rings[0][1],rings[0][2],rings[0][3]),
+        farm:center(rings[0][0],rings[1][1],rings[1][2],rings[0][3]),
+        roomB:center(rings[1][0],rings[1][1],rings[1][2],rings[1][3]),
+        blank:{x:box.x+9,y:box.y+9}, corner:rings[0][0].x}
+    })
+    for(const axis of ['room','farm'] as const) {
+      const initial=await frame(), press=axis==='room'?initial.room:initial.blank
+      await page.mouse.move(press.x,press.y)
+      await expect(outlines.first()).toHaveAttribute('data-active',axis==='room'?'true':'false')
+      await page.mouse.down()
+      expect((await frame()).corner).toBeCloseTo(initial.corner,3)
+      await page.mouse.move(press.x+145,press.y+35,{steps:10})
+      await expect(outlines.first()).toHaveAttribute('data-active',axis==='room'?'true':'false')
+      await page.mouse.up()
+      const after=await frame()
+      expect(Math.abs(after.corner-initial.corner)).toBeGreaterThan(5)
+      expect(Math.hypot(after[axis].x-initial[axis].x,after[axis].y-initial[axis].y)).toBeLessThan(3)
+      await expect(scene).not.toHaveAttribute('data-isolated-area',/.+/)
+    }
+    const label=scene.locator('[data-orbit-area="b"]')
+    await expect(zoom).toHaveValue('120')
+    await scene.getByRole('button',{name:'Fit view'}).click()
+    const roomB=(await frame()).roomB
+    await page.mouse.move(roomB.x,roomB.y)
+    await expect(label).toHaveAttribute('data-hovered','true')
+    const labelBox=(await label.boundingBox())!
+    const x=labelBox.x+labelBox.width/2,y=labelBox.y+labelBox.height/2
+    await page.mouse.move(x,y);await page.mouse.down();await page.mouse.move(x-100,y+15,{steps:8});await page.mouse.up()
+    await expect(scene).not.toHaveAttribute('data-isolated-area',/.+/)
+    const click=(await frame()).roomB
+    await page.mouse.click(click.x,click.y)
+    await expect(scene).toHaveAttribute('data-isolated-area','b')
+  })
+}
+
 test('Overview switches directly between the 2D heatmap and whole farm and restores the current member’s choice', async ({ page }) => {
   const session = await openMappedFarm(page)
   const farm = page.getByRole('group', { name: 'Whole farm view', exact: true })

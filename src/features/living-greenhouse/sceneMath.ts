@@ -10,6 +10,20 @@ const dot = (a: Vec3, b: Vec3) => a[0] * b[0] + a[1] * b[1] + a[2] * b[2]
 const cross = (a: Vec3, b: Vec3): Vec3 => [a[1] * b[2] - a[2] * b[1], a[2] * b[0] - a[0] * b[2], a[0] * b[1] - a[1] * b[0]]
 const unit = (a: Vec3): Vec3 => { const l = Math.hypot(...a) || 1; return a.map(v => v / l) as Vec3 }
 
+/** Carry the camera's look-at point around a fixed world point, keeping its distance and framing. */
+export function orbitLookAt(target: Vec3, pivot: Vec3, yaw: number, pitch: number, nextYaw: number, nextPitch: number): Vec3 {
+  const relative = sub(target, pivot)
+  const right = relative[0] * Math.cos(yaw) - relative[2] * Math.sin(yaw)
+  const forward = relative[0] * Math.sin(yaw) + relative[2] * Math.cos(yaw)
+  const tilt = nextPitch - pitch
+  const depth = forward * Math.cos(tilt) - relative[1] * Math.sin(tilt)
+  return [
+    pivot[0] + right * Math.cos(nextYaw) + depth * Math.sin(nextYaw),
+    pivot[1] + relative[1] * Math.cos(tilt) + forward * Math.sin(tilt),
+    pivot[2] - right * Math.sin(nextYaw) + depth * Math.cos(nextYaw),
+  ]
+}
+
 export function cameraMatrix(eye: Vec3, target: Vec3, aspect: number) {
   const z = unit(sub(eye, target)), x = unit(cross([0, 1, 0], z)), y = cross(z, x)
   const view = [x[0], y[0], z[0], 0, x[1], y[1], z[1], 0, x[2], y[2], z[2], 0, -dot(x, eye), -dot(y, eye), -dot(z, eye), 1]

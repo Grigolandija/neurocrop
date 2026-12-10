@@ -1,5 +1,5 @@
 /// <reference types="@webgpu/types" />
-import { cameraMatrix, inverseMatrix, type Vec3 } from './sceneMath'
+import { cameraMatrix, inverseMatrix, orbitLookAt, project, type Vec3 } from './sceneMath'
 import { centerMeshProjection, transformMapProjection } from './sceneFraming'
 import { sortWallSurfaces,WALL_OPACITY } from './wallSurfaces'
 import type { VolumeField } from './sceneGeometry'
@@ -231,7 +231,7 @@ export const sceneZoomLimits = { nearest: .65, farthest: 3 } as const
 type ScreenPoint = [number, number]
 export type LivingSceneCamera={azimuth:number;elevation:number;zoom:number;target:Vec3|null;extent:number|null;mapOffset?:ScreenPoint}
 
-export async function createLivingScene(host: HTMLElement, onProject: (matrix: Float32Array, width: number, height: number, zoom: number) => void, onLost: () => void, camera: {targetHeight?:number;elevation?:number;zoom?:number;animateIntro?:boolean;backend?:'webgl';mapZoom?: { wholeFarmMesh:()=>Float32Array | undefined }} = {}) {
+export async function createLivingScene(host: HTMLElement, onProject: (matrix: Float32Array, width: number, height: number, zoom: number) => void, onLost: () => void, camera: {targetHeight?:number;elevation?:number;zoom?:number;animateIntro?:boolean;backend?:'webgl';orbitPivot?:()=>Vec3|null;mapZoom?: { wholeFarmMesh:()=>Float32Array | undefined }} = {}) {
   let backend: Backend
   if(camera.backend==='webgl')backend=webgl()
   else try { backend = await webgpu(onLost) } catch { backend = webgl() }
@@ -244,10 +244,14 @@ export async function createLivingScene(host: HTMLElement, onProject: (matrix: F
   let introStart=performance.now()
   const reducedMotion=camera.animateIntro===false || matchMedia('(prefers-reduced-motion: reduce)').matches
   let mapOffset: ScreenPoint = [0, 0]
+  let lastMatrix: Float32Array | undefined
+  let orbit: {pivot: Vec3; x: number; y: number; dragging: boolean} | null = null
+  let pinned: {world: Vec3; screen: ReturnType<typeof project>} | null = null
   const setZoom = (value: number, anchor: ScreenPoint = [0, 0]) => {
     if (!Number.isFinite(value)) return
     const next = Math.max(sceneZoomLimits.nearest, Math.min(sceneZoomLimits.farthest, value))
     if (zoom === next) return
+    pinned = null
     if (camera.mapZoom) {
       const ratio = zoom / next
       // Ease back to the farm centre over the last part of the outward travel.
@@ -279,15 +283,38 @@ export async function createLivingScene(host: HTMLElement, onProject: (matrix: F
     dirty=true
   }
   const observer=new ResizeObserver(resize); observer.observe(host); resize()
-  const down=(e:PointerEvent) => { pointers.set(e.pointerId,{x:e.clientX,y:e.clientY}); canvas.setPointerCapture(e.pointerId); pinch=0 }
+  const pointerHost = camera.orbitPivot ? host : canvas
+  const down=(e:PointerEvent) => {
+    const target = e.target instanceof Element ? e.target : null
+    if (camera.orbitPivot && (e.button !== 0 || (target !== canvas && !target?.closest('.nc-farm-zone-label')))) return
+    const pivot = camera.orbitPivot?.()
+    if (camera.orbitPivot && !pivot) return
+    orbit = pivot && !pointers.size ? {pivot, x:e.clientX, y:e.clientY, dragging:false} : null
+    pointers.set(e.pointerId,{x:e.clientX,y:e.clientY})
+    ;(target?.closest('.nc-farm-zone-label') || canvas).setPointerCapture(e.pointerId)
+    pinch=0
+  }
   const move=(e:PointerEvent) => {
     const before=pointers.get(e.pointerId); if (!before) return
     pointers.set(e.pointerId,{x:e.clientX,y:e.clientY})
     if (pointers.size===2) { const [a,b]=[...pointers.values()]; const d=Math.hypot(a.x-b.x,a.y-b.y); if (pinch) setZoom(zoom*pinch/d); pinch=d }
-    else { azimuth-=(e.clientX-before.x)*.006; elevation=Math.max(.2,Math.min(1.48,elevation+(e.clientY-before.y)*.005)) }
+    else {
+      const start = orbit && !orbit.dragging ? orbit : before
+      if (orbit && !orbit.dragging && Math.hypot(e.clientX-start.x,e.clientY-start.y)<=6) return
+      const yaw = azimuth-(e.clientX-start.x)*.006
+      const pitch = Math.max(.2,Math.min(1.48,elevation+(e.clientY-start.y)*.005))
+      if (orbit) {
+        orbit.dragging = true
+        const target = focusTarget ?? [0,camera.targetHeight ?? size*.035,0]
+        focusTarget = orbitLookAt(target, orbit.pivot, azimuth, elevation, yaw, pitch)
+        if (lastMatrix) pinned = {world:orbit.pivot, screen:project(orbit.pivot,lastMatrix,2,2)}
+      }
+      azimuth=yaw
+      elevation=pitch
+    }
     dirty=true
   }
-  const up=(e:PointerEvent) => { pointers.delete(e.pointerId); pinch=0 }
+  const up=(e:PointerEvent) => { if (pointers.delete(e.pointerId)) { orbit=null; pinch=0 } }
   const wheel=(e:WheelEvent) => {
     if (!e.altKey || (e.target instanceof Element && e.target.closest('.nc-farm-camera'))) return
     e.preventDefault()
@@ -296,7 +323,7 @@ export async function createLivingScene(host: HTMLElement, onProject: (matrix: F
   }
   const lost=(e:Event) => { e.preventDefault(); if (!disposed) onLost() }
   const wheelHost = camera.mapZoom ? host : canvas
-  canvas.addEventListener('pointerdown',down); canvas.addEventListener('pointermove',move); canvas.addEventListener('pointerup',up); canvas.addEventListener('pointercancel',up); wheelHost.addEventListener('wheel',wheel,{passive:false}); canvas.addEventListener('webglcontextlost',lost)
+  pointerHost.addEventListener('pointerdown',down); pointerHost.addEventListener('pointermove',move); pointerHost.addEventListener('pointerup',up); pointerHost.addEventListener('pointercancel',up); pointerHost.addEventListener('lostpointercapture',up); wheelHost.addEventListener('wheel',wheel,{passive:false}); canvas.addEventListener('webglcontextlost',lost)
   const draw=(time:number) => {
     if (disposed) return
     const progress=reducedMotion ? 1 : Math.min(1,(time-introStart)/1400)
@@ -308,6 +335,18 @@ export async function createLivingScene(host: HTMLElement, onProject: (matrix: F
       const framingMesh = camera.mapZoom?.wholeFarmMesh()
       if (framingMesh) centerMeshProjection(matrix, framingMesh)
       if (camera.mapZoom) transformMapProjection(matrix, 1 / zoom, mapOffset[0], mapOffset[1])
+      // Whole-farm silhouette centering changes with orientation. Compensate its
+      // screen translation so the chosen axis stays under the same screen point.
+      if (pinned && framingMesh && pinned.screen.visible) {
+        const after = project(pinned.world,matrix,2,2)
+        if (after.visible) {
+          const dx=pinned.screen.x-after.x, dy=after.y-pinned.screen.y
+          mapOffset=[mapOffset[0]+dx,mapOffset[1]+dy]
+          transformMapProjection(matrix,1,dx,dy)
+        }
+      }
+      pinned=null
+      lastMatrix=matrix
       backend.draw(matrix,presentation); onProject(matrix,width,height,zoom); dirty=false
     }
     raf=requestAnimationFrame(draw)
@@ -328,7 +367,7 @@ export async function createLivingScene(host: HTMLElement, onProject: (matrix: F
     zoom(delta:number) { setZoom(zoom*delta) },
     focus(target:Vec3 | null,extent?:number) { focusTarget=target; focusSize=extent ?? null; zoom=camera.zoom ?? 1; mapOffset=[0,0]; dirty=true },
     shiftOrigin(delta:Vec3) { const target=focusTarget ?? [0,camera.targetHeight ?? size*.035,0];focusTarget=target.map((n,i)=>n+delta[i]) as Vec3;dirty=true },
-    dispose() { disposed=true; cancelAnimationFrame(raf); observer.disconnect(); canvas.removeEventListener('pointerdown',down); canvas.removeEventListener('pointermove',move); canvas.removeEventListener('pointerup',up); canvas.removeEventListener('pointercancel',up); wheelHost.removeEventListener('wheel',wheel); canvas.removeEventListener('webglcontextlost',lost); backend.dispose(); canvas.remove() },
+    dispose() { disposed=true; cancelAnimationFrame(raf); observer.disconnect(); pointerHost.removeEventListener('pointerdown',down); pointerHost.removeEventListener('pointermove',move); pointerHost.removeEventListener('pointerup',up); pointerHost.removeEventListener('pointercancel',up); pointerHost.removeEventListener('lostpointercapture',up); wheelHost.removeEventListener('wheel',wheel); canvas.removeEventListener('webglcontextlost',lost); backend.dispose(); canvas.remove() },
     restartIntro() { introStart=performance.now(); dirty=true },
   }
 }
