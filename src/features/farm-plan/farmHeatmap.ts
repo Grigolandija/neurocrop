@@ -1,6 +1,7 @@
+import { savedAreaPositions } from '../greenhouse-map/savedAreaPositions'
 import { getAdaptiveContourInterval } from '../greenhouse-map/heatmap/contourLines'
 import { createMeasurementGrid } from '../greenhouse-map/heatmap/createMeasurementGrid'
-import { getMetricMeasurementTime, getMetricMeasurementValue, getStableScale, getValidMeasurementPoints } from '../greenhouse-map/heatmap/heatmapMetrics'
+import { getStableScale, getValidMeasurementPoints } from '../greenhouse-map/heatmap/heatmapMetrics'
 import { renderHeatmapCanvas } from '../greenhouse-map/heatmap/renderHeatmapCanvas'
 import { composeMapLayer, mapContourPaths, mapSensorPoints, MIN_HEATMAP_SENSOR_COUNT } from '../greenhouse-map/components/climateMapLayers'
 import type { FloorLine } from '../greenhouse-map/components/floorFootprints'
@@ -64,7 +65,9 @@ export function buildFarmHeatmap(plan: FarmPlanDocument, layouts: FarmLayout[], 
     const context = contexts[area.id]
     const source = context?.map ?? savedMaps[area.id]
     const layout = farmEditorMap(plan, area.id, source ? { [area.id]: source } : {})
-    const map = liveMap(layout, failed.includes(area.id) ? undefined : context, metric)
+    const current = failed.includes(area.id) ? undefined : context
+    const positions = savedAreaPositions(layout, current?.nodes || [], area.id)
+    const map = liveMap(positions.map, current, metric)
     const maxAge = map.heatmapSettings.maxReadingAgeMinutes * 60000
     const points = getValidMeasurementPoints(map, metric).filter(point => point.observedAtMs !== undefined
       && now - point.observedAtMs <= maxAge && point.observedAtMs <= now + 60000)
@@ -84,13 +87,13 @@ export function buildFarmHeatmap(plan: FarmPlanDocument, layouts: FarmLayout[], 
     } else if (!context) {
       caption = lt ? 'Kraunama…' : 'Loading…'
     } else {
-      // Fresh readings may exist even before their sensors have a position on the plan.
-      const hasReadings = context.nodes.some(node => {
-        const time = Date.parse(getMetricMeasurementTime(node.measurements, metric) || node.lastSeenAt || '')
-        return Number.isFinite(getMetricMeasurementValue(node.measurements, metric)) && time >= now - maxAge && time <= now + 60000
-      })
-      caption = hasReadings ? (lt ? 'Nepakanka matavimų' : 'Insufficient readings')
-        : (lt ? 'Nėra naujų matavimų' : 'No recent readings')
+      const placed = positions.placedNodes.length, assigned = placed + positions.unplacedNodes.length
+      if (!assigned) caption = lt ? 'Nėra jutiklių' : 'No sensors'
+      else if (positions.unplacedNodes.length && placed < MIN_HEATMAP_SENSOR_COUNT) {
+        caption = lt ? `Plane: ${placed}/${assigned}` : `Placed: ${placed}/${assigned}`
+      } else if (points.length < MIN_HEATMAP_SENSOR_COUNT) {
+        caption = lt ? `Tinkami matavimai: ${points.length}/${MIN_HEATMAP_SENSOR_COUNT}` : `Usable readings: ${points.length}/${MIN_HEATMAP_SENSOR_COUNT}`
+      } else caption = lt ? 'Nepakanka erdvinės aprėpties' : 'Insufficient spatial coverage'
     }
     const raster = covered ? renderHeatmapCanvas(covered, metric, map.heatmapSettings.opacity, map.heatmapSettings.showConfidence) : null
     const contours = covered ? mapContourPaths(covered, getAdaptiveContourInterval(metric, values, covered.sensorCount), map.dimensions) : []

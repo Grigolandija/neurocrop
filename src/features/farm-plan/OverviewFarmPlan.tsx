@@ -9,6 +9,7 @@ import { livingMap } from '../living-greenhouse/livingData'
 import { editableFarmPlan, farmPlanRepository, type FarmPlanContext } from './farmPlanData'
 import { summarizeFarmArea } from './farmMonitoringData'
 import { loadFarmMonitoring } from './farmMonitoringRepository'
+import { savedAreaPositions } from '../greenhouse-map/savedAreaPositions'
 import { buildFarmHeatmap } from './farmHeatmap'
 import FarmPlanScene from './FarmPlanScene'
 import FarmAreaSummary from './FarmAreaSummary'
@@ -120,7 +121,9 @@ function OverviewMapView({ areaStatus, areaId, areaOptions, refreshToken, onArea
   const maps = useMemo(() => Object.fromEntries((context?.layouts || []).map(layout => {
     const live = activeMonitoring?.contexts[layout.areaId]
     const source = live?.map || layout.map
-    return [layout.areaId, live ? livingMap({ ...live, map: source, mapEnabled: true }, null, null) || source : source]
+    return [layout.areaId, live && !activeMonitoring?.failed.includes(layout.areaId)
+      ? livingMap({ ...live, map: source, mapEnabled: true }, null, null)!
+      : savedAreaPositions(source, [], layout.areaId).map]
   })), [context, activeMonitoring])
   const focused = view === 'focus' || view === 'floor' ? plan?.areas.find(area => area.id === areaId) : undefined
   const farmHeatmap = useMemo(() => farmHeatmapActive && plan

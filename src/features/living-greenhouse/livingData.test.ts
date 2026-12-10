@@ -32,9 +32,9 @@ describe('Living greenhouse evidence boundaries', () => {
     const originalPosition = placed[0].xM
     context.nodes = [{ ...context.nodes[0], measurements: { airTemperatureC: 27, measuredAt: context.updatedAt! } }, { ...context.nodes[1], devEui: 'not-on-the-map' }]
     const map = livingMap(context, null, null)!
-    expect(map.objects.filter(o => o.type === 'sensor-node')).toHaveLength(6)
+    expect(map.objects.filter(o => o.type === 'sensor-node')).toHaveLength(1)
     const readings = measuredSensors(map, 'air-temperature', Date.parse(context.updatedAt!))
-    expect(readings.map(s => s.value)).toEqual([27, null, null, null, null, null])
+    expect(readings.map(s => s.value)).toEqual([27])
     expect(readings[0].object.xM).toBe(originalPosition)
   })
 

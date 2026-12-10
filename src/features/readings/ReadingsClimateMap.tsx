@@ -13,6 +13,7 @@ import {
   type AreaMapHistory,
 } from '../greenhouse-map/services/areaMapRepository'
 import { historyFrameEndIso, latestCompletedHistoryFrameIndex } from '../greenhouse-map/services/historyFrameSelection'
+import { savedAreaPositions } from '../greenhouse-map/savedAreaPositions'
 import { prepareReadOnlyClimateMap } from './prepareReadOnlyClimateMap'
 import '../../styles/climate-map.css'
 
@@ -253,6 +254,8 @@ export default function ReadingsClimateMap({ areaId, refreshToken, presentation 
   }
 
   const map = useMemo(() => displayedContext ? prepareReadOnlyClimateMap(displayedContext, selectedMetric) : null, [displayedContext, selectedMetric])
+  const unplaced = useMemo(() => timeMode === 'live' && context && map
+    ? savedAreaPositions(map, context.nodes, context.area.id).unplacedNodes : [], [timeMode, context, map])
   const validSensorObjects = map?.objects.filter((object) => {
     const sensor = object.metadata.sensor
     if (!sensor || sensor.status === 'offline' || sensor.status === 'stale') return false
@@ -370,6 +373,10 @@ export default function ReadingsClimateMap({ areaId, refreshToken, presentation 
       : timeMode === 'history' && historyError
         ? <div className="nc-climate-history-warning"><i className="fa-solid fa-triangle-exclamation" /> {lithuanian ? 'Istorinis klimato žemėlapis nepasiekiamas:' :tx("Historical climate map unavailable:")} {historyError}</div>
         : null}
+    {unplaced.length > 0 && <div className="nc-map-unplaced" role="status">
+      <span>{lithuanian ? 'Plane nepažymėti jutikliai' : 'Missing positions'} · {unplaced.map(node=>node.displayName || node.nodeId || node.devEui).join(', ')}</span>
+      {context.permissions.canEdit && <button type="button" onClick={()=>navigate('/farm-plan?area='+encodeURIComponent(context.area.id)+'&nodes=1')}>{lithuanian ? 'Pažymėti plane' : 'Place on plan'}</button>}
+    </div>}
     {mapView === '3d' ? <Suspense fallback={<div className="nc-climate-map-state" aria-busy="true"><i className="fa-solid fa-spinner fa-spin" /><strong>{lithuanian ? 'Atveriamas erdvinis žemėlapis…' : 'Opening spatial map…'}</strong></div>}>
       <SpatialClimateMap key={context.area.id} context={context} history={history} index={timeMode === 'history' ? historyIndex : null} historyTime={historyFrame?.observedAt} metric={selectedMetric} colorMode={colorMode} soilEcDepthCm={selectedSoilEcDepthCm} at={historyFrameEnd ? Date.parse(historyFrameEnd) : observedNow} onReady={handleCanvasRenderReady} onFallback={() => setMapView('2d')} />
     </Suspense> : <div className={onFloorHeatmap ? "nfm-floor-raster-status" : "nc-climate-map-canvas"}>
