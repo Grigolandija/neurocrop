@@ -1,6 +1,6 @@
 import { expect, test, type Page } from '@playwright/test'
 
-async function setup(page: Page) {
+async function setup(page: Page, role = 'owner') {
   const api = 'http://structure.test'
   const now = new Date().toISOString()
   const areas = [
@@ -11,6 +11,7 @@ async function setup(page: Page) {
   const sections = [
     { id: 'tomato', name: 'Tomato zone', areaId: 'north', profileId: 'tomato', reportingCount: 1, lastReceivedAt: now },
     { id: 'cucumber', name: 'Cucumber zone', areaId: 'south', profileId: 'cucumber', reportingCount: 0, lastReceivedAt: new Date(Date.now() - 86400000).toISOString() },
+    { id: 'free', name: 'Herbs', areaId: '', profileId: '', reportingCount: 0 },
     { id: 'trial-zone', name: 'Trial zone', areaId: 'trial', profileId: 'missing', reportingCount: 0 },
   ]
   const farmAreas = areas.map((area,index)=>({id:area.id,name:area.name,kind:'room',height:3,polygon:[{xM:index*10,yM:0},{xM:index*10+8,yM:0},{xM:index*10+8,yM:5},{xM:index*10,yM:5}]}))
@@ -22,10 +23,21 @@ async function setup(page: Page) {
   await page.route(`${api}/**`, async route => {
     const url=new URL(route.request().url()),path=url.pathname
     let data: unknown = {}
-    if (path === '/auth/me') data = { user: { id: 'structure-user', email: 'test@example.test', name: 'Test', role: 'owner', organizationId: 'test' } }
+    if (path === '/auth/me') data = { user: { id: 'structure-user', email: 'test@example.test', name: 'Test', role, organizationId: 'test' } }
     if (path === '/areas') data = { areas }
     if (path === '/farm-plan') data = {draftScope:'test:structure-user',revision:1,updatedAt:now,plan:{version:2,name:'Test farm',dimensions:{widthM:50,lengthM:34},areas:farmAreas},areas,layouts:[],permissions:{canEdit:true}}
-    if (path === '/sections') data = {sections:[...areas.map(area=>({id:`scope-${area.id}`,area_id:area.id,name:area.name,is_area_default:true,nodes:0})),...sections.map(group=>({...group,area_id:group.areaId,crop_profile:group.profileId}))].filter(group=>!url.searchParams.get('areaId') || group.area_id===url.searchParams.get('areaId'))}
+    if (path === '/sections' && route.request().method()==='POST') {
+      const body=route.request().postDataJSON()
+      const newGroup={id:'new-group',name:body.name,areaId:body.areaId,profileId:'',reportingCount:0}
+      sections.push(newGroup)
+      return route.fulfill({status:201,json:{section:newGroup}})
+    }
+    if (path.startsWith('/sections/') && route.request().method()==='PATCH') {
+      const group=sections.find(item=>item.id===path.split('/').pop())!
+      group.areaId=route.request().postDataJSON().areaId
+      return route.fulfill({json:{section:group}})
+    }
+    if (path === '/sections') data = {sections:[...areas.map(area=>({id:`scope-${area.id}`,area_id:area.id,name:area.name,is_area_default:true,nodes:0})),...sections.map(group=>({...group,area_id:group.areaId,area_name:areas.find(area=>area.id===group.areaId)?.name,nodes:nodes.filter(node=>node.sectionId===group.id).length,crop_profile:group.profileId}))].filter(group=>!url.searchParams.get('areaId') || group.area_id===url.searchParams.get('areaId'))}
     const area=areas.find(area=>path.startsWith(`/areas/${area.id}/`))
     if(area && path.endsWith('/cultivation'))data={areaId:area.id,defaultSectionId:`scope-${area.id}`,cropProfile:sections.find(group=>group.areaId===area.id)?.profileId}
     if(area && path.endsWith('/map'))data={area,mapEnabled:true,map:null,nodes:nodes.filter(node=>node.areaId===area.id),revision:0,updatedAt:null,permissions:{canEdit:true}}
@@ -39,12 +51,43 @@ async function setup(page: Page) {
   await expect(page.locator('.nc-area-row')).toHaveCount(3)
 }
 
+test('an owner creates and assigns growing groups directly from the Area row',async({page})=>{
+  await setup(page)
+  const open=page.getByRole('button',{name:'Growing groups · North greenhouse',exact:true})
+  await open.click()
+  const panel=page.getByRole('region',{name:'Growing groups · North greenhouse',exact:true})
+  await panel.getByLabel('New group name').fill('Seedlings')
+  await panel.getByRole('button',{name:'Create group'}).click()
+  await expect(panel.getByRole('status')).toContainText('Seedlings')
+  await panel.getByRole('button',{name:'Existing group'}).click()
+  await expect(panel.getByLabel('Choose group').locator('option[value="scope-south"]')).toHaveCount(0)
+  await panel.getByLabel('Choose group').selectOption('cucumber')
+  await expect(panel).toContainText('South greenhouse → North greenhouse')
+  await expect(panel).toContainText('Nodes moving with this group: 1')
+  await panel.getByRole('button',{name:'Move group'}).click()
+  await expect(panel.getByRole('status')).toContainText('Cucumber zone is assigned to North greenhouse')
+  await expect(panel.getByLabel('Choose group').locator('option[value="cucumber"]')).toHaveCount(0)
+  await expect(open).toContainText('3')
+  await panel.getByLabel('Choose group').selectOption('free')
+  await panel.getByRole('button',{name:'Assign group',exact:true}).click()
+  await expect(panel.getByRole('status')).toContainText('Herbs is assigned to North greenhouse')
+  await expect(open).toContainText('4')
+  await expect(page).toHaveURL(/\/areas$/)
+  await page.reload()
+  await open.click()
+  await expect(panel).toContainText('Cucumber zone')
+  await expect(panel).toContainText('Seedlings')
+})
+test('area groups are read-only for a viewer',async({page})=>{
+  await setup(page,'viewer')
+  await expect(page.getByRole('button',{name:'Growing groups · North greenhouse',exact:true})).toHaveCount(0)
+})
 test('Areas retain responsive controls and old Sections links open optional cultivation groups in the Farm plan', async ({ page }) => {
   const errors: string[] = []
   page.on('pageerror', e => errors.push(e.message))
   await page.setViewportSize({ width: 1440, height: 1000 })
   await setup(page)
-  await page.screenshot({ path: '/tmp/neurocrop-areas-redesign.png', animations: 'disabled' })
+  await page.screenshot({ path: test.info().outputPath('neurocrop-areas-redesign.png'), animations: 'disabled' })
   await page.locator('.nc-structure-summary').getByRole('button', { name: /Need attention/ }).click()
   await expect(page.locator('.nc-area-row')).toHaveCount(2)
   await expect(page.locator('.nc-area-list')).toContainText('South greenhouse')
@@ -62,9 +105,14 @@ test('Areas retain responsive controls and old Sections links open optional cult
   const cultivation=page.getByRole('region',{name:'Cultivation',exact:true})
   await expect(cultivation).toBeVisible()
   await expect(cultivation.getByRole('combobox',{name:'Area crop profile',exact:true})).toHaveValue('tomato')
-  await cultivation.locator('.nfa-growing-groups > summary').click()
+  await expect(cultivation.getByLabel('New group name')).toBeVisible()
+  const groupsButton=page.getByRole('button',{name:'Growing groups',exact:true})
+  await groupsButton.click()
+  await expect(cultivation).toHaveCount(0)
+  await groupsButton.click()
+  await expect(cultivation.getByLabel('New group name')).toBeVisible()
   await expect(cultivation.getByLabel('Group',{exact:true})).toHaveValue('Tomato zone')
-  await expect(cultivation.getByRole('combobox',{name:'Crop profile',exact:true}).first()).toHaveValue('tomato')
+  await expect(cultivation.locator('form').filter({has:page.getByLabel('Group',{exact:true})}).getByRole('combobox',{name:'Crop profile',exact:true})).toHaveValue('tomato')
   await page.setViewportSize({width:1024,height:900})
   expect(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth)).toBe(true)
   await expect(cultivation.getByRole('combobox',{name:'Area crop profile',exact:true})).toBeVisible()
@@ -78,6 +126,6 @@ test('Areas retain responsive controls and old Sections links open optional cult
   }
   await page.setViewportSize({ width: 1024, height: 900 })
   await page.evaluate(() => window.scrollTo(0, 0))
-  await page.screenshot({ path: '/tmp/neurocrop-areas-redesign-compact.png', animations: 'disabled' })
+  await page.screenshot({ path: test.info().outputPath('neurocrop-areas-redesign-compact.png'), animations: 'disabled' })
   expect(errors).toEqual([])
 })
