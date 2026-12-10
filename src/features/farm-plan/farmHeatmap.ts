@@ -3,6 +3,7 @@ import { createMeasurementGrid } from '../greenhouse-map/heatmap/createMeasureme
 import { getMetricMeasurementTime, getMetricMeasurementValue, getStableScale, getValidMeasurementPoints } from '../greenhouse-map/heatmap/heatmapMetrics'
 import { renderHeatmapCanvas } from '../greenhouse-map/heatmap/renderHeatmapCanvas'
 import { composeMapLayer, mapContourPaths, mapSensorPoints, MIN_HEATMAP_SENSOR_COUNT } from '../greenhouse-map/components/climateMapLayers'
+import type { FloorLine } from '../greenhouse-map/components/floorFootprints'
 import type { MapSensorPoint, SensorDisplay } from '../greenhouse-map/components/MapSensorDetails'
 import type { AreaMapContext } from '../greenhouse-map/services/areaMapRepository'
 import { METRICS, type GreenhouseMap, type MetricKey } from '../greenhouse-map/model'
@@ -13,6 +14,7 @@ import type { FarmLayout, FarmPlanDocument } from './farmPlanData'
 import type { FloorTextureRegion } from './farmSceneGeometry'
 
 export type FarmMapTile = SensorDisplay & {
+  lines: FloorLine[]
   region: FloorTextureRegion
   sensors: MapSensorPoint[]
   hasHeatmap: boolean
@@ -93,16 +95,16 @@ export function buildFarmHeatmap(plan: FarmPlanDocument, layouts: FarmLayout[], 
     const raster = covered ? renderHeatmapCanvas(covered, metric, map.heatmapSettings.opacity, map.heatmapSettings.showConfidence) : null
     const contours = covered ? mapContourPaths(covered, getAdaptiveContourInterval(metric, values, covered.sensorCount), map.dimensions) : []
     const objects = map.layers.filter(layer => layer.visible).flatMap(layer => map.objects.filter(obj => obj.layerId === layer.id && obj.visible))
-    const tile = composeMapLayer(map, objects, raster, contours, size)
+    const { canvas: tile, lines } = composeMapLayer(map, objects, raster, contours, size)
     const x = index % columns * size, y = Math.floor(index / columns) * size
-    ctx.drawImage(tile, x, y, size, size)
+    ctx.drawImage(tile, x, y)
     const bounds = zoneBounds(area)
     const region = { origin: planToScene(bounds.minX, bounds.minY, 0, plan.dimensions), ...map.dimensions,
-      u: (x + .5) / atlas.width, v: (y + .5) / atlas.height, du: (size - 1) / atlas.width, dv: (size - 1) / atlas.height }
+      u: (x + .5) / atlas.width, v: (y + .5) / atlas.height, du: (tile.width - 1) / atlas.width, dv: (tile.height - 1) / atlas.height }
     const currentIds = new Set(points.map(point => point.id))
     const sensors = mapSensorPoints(map.objects.filter(obj => obj.visible), metric).map(sensor =>
       currentIds.has(sensor.id) ? sensor : { ...sensor, value: null })
-    areas.set(area.id, { region, sensors, hasHeatmap: !!covered, caption, metric, freshnessReferenceMs: now, language })
+    areas.set(area.id, { region, lines, sensors, hasHeatmap: !!covered, caption, metric, freshnessReferenceMs: now, language })
   })
   return { image: ctx.getImageData(0, 0, atlas.width, atlas.height), areas,
     measuredRange: minimum <= maximum ? [minimum, maximum] : null }

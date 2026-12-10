@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useRef, useState, type PointerEvent as ReactPointerEvent } from 'react'
+import { useCallback, useEffect, useMemo, useRef, useState, type PointerEvent as ReactPointerEvent } from 'react'
 import { useInterfaceLanguage } from '../../i18n'
 import type { FloorHeatmap } from '../greenhouse-map/components/GreenhouseCanvas'
 import { pointInPolygon } from '../greenhouse-map/heatmap/rasterInterpolation'
@@ -13,6 +13,7 @@ import type { FarmMaps } from './farmLayoutData'
 import { focusFarmSceneArea as focusArea,farmViewKey,rememberFarmScene,restoreFarmScene,type FarmSceneMemory } from './farmViewMemory'
 import type { FarmHeatmap } from './farmHeatmap'
 import { farmOverviewCamera } from './farmOverviewCamera'
+import { FloorLineOverlay, type DrawFloorLines, type FloorLineRoom } from './FloorLineOverlay'
 import { FloorSensorMarkers } from './FloorSensorMarkers'
 import './farm-plan.css'
 const EMPTY_MAPS:FarmMaps={}
@@ -35,6 +36,18 @@ function chooseLabelX(anchor: ScreenPoint, halfWidth: number, labelWidth: number
   const candidates = [anchor.x, ...nearby.flatMap(p => [p.x - clearance, p.x + clearance])]
   return candidates.filter(x => left <= x && x <= right && nearby.every(p => Math.abs(p.x - x) >= clearance - .01))
     .sort((a, b) => Math.abs(a - anchor.x) - Math.abs(b - anchor.x))[0]
+}
+
+function labelSpace(anchor: ScreenPoint, outline: ScreenPoint[], vertical: boolean) {
+  const x = vertical ? anchor.y : anchor.x, y = vertical ? anchor.x : anchor.y
+  let half = Infinity
+  outline.forEach((start, i) => {
+    const end = outline[(i + 1) % outline.length]
+    const ax = vertical ? start.y : start.x, ay = vertical ? start.x : start.y
+    const bx = vertical ? end.y : end.x, by = vertical ? end.x : end.y
+    if ((ay > y) !== (by > y)) half = Math.min(half, Math.abs(ax + (y-ay)*(bx-ax)/(by-ay) - x))
+  })
+  return Number.isFinite(half) ? half : 0
 }
 
 function projectFloorSensors(elements: Map<string, HTMLDivElement>, matrix: Float32Array, width: number, height: number, dimensions: { widthM: number; lengthM: number }) {
@@ -92,6 +105,16 @@ export default function FarmPlanScene({plan:source,areas,onAreaSelect,selectedAr
   const suppressLabelClick=useRef(false)
   const projection=useRef<{matrix:Float32Array;width:number;height:number}|null>(null)
   const sensorElements = useRef(new Map<string, HTMLDivElement>())
+  const redrawLines = useRef<DrawFloorLines | null>(null)
+  const registerLines = useCallback((draw: DrawFloorLines | null) => {
+    redrawLines.current = draw
+    if (draw && projection.current) draw(projection.current)
+  }, [])
+  const lineRooms = useMemo((): FloorLineRoom[] => document.areas.flatMap(area => {
+    const tile = farmHeatmap?.areas.get(area.id)
+    if (tile) return [{ area, lengthM: tile.region.lengthM, lines: tile.lines }]
+    return isolatedAreaId === area.id && floorHeatmap ? [{ area, lengthM: floorHeatmap.lengthM, lines: floorHeatmap.lines }] : []
+  }), [document.areas, farmHeatmap, floorHeatmap, isolatedAreaId])
   const polygons=useRef(new Map<string,SVGPolygonElement>()),labels=useRef(new Map<string,HTMLButtonElement>())
   const down=useRef<{x:number;y:number;id:number;moved:boolean;areaId?:string}|null>(null)
   useEffect(()=>{
@@ -122,6 +145,7 @@ export default function FarmPlanScene({plan:source,areas,onAreaSelect,selectedAr
     createLivingScene(host.current,(matrix,width,height,zoom)=>{
       setZoomPercent(Math.round(100 / zoom))
       projection.current={matrix,width,height}
+      redrawLines.current?.(projection.current)
       const current=latest.current.plan,d=siteDimensions(current)
       const sensorPositions = projectFloorSensors(sensorElements.current, matrix, width, height, d)
       for(const zone of current.zones){
@@ -131,17 +155,17 @@ export default function FarmPlanScene({plan:source,areas,onAreaSelect,selectedAr
         if(button){
           if (button.hasAttribute('data-heatmap-area')) {
             const anchor = project(planToScene(zone.label.xM, zone.label.yM, outlineHeightM, d), matrix, width, height)
-            // Fit the label inside the local cross-section, including narrow or concave rooms.
-            let halfWidth = Infinity
-            outline.forEach((start, index) => {
-              const end = outline[(index + 1) % outline.length]
-              if ((start.y > anchor.y) === (end.y > anchor.y)) return
-              const edgeX = start.x + (anchor.y - start.y) * (end.x - start.x) / (end.y - start.y)
-              halfWidth = Math.min(halfWidth, Math.abs(edgeX - anchor.x))
-            })
-            button.style.maxWidth = Math.min(160, Math.max(12, 2 * halfWidth - 4)) + 'px'
-            const x = chooseLabelX(anchor, halfWidth - 2, button.offsetWidth, button.offsetHeight, sensorPositions.get(zone.id) || []) ?? anchor.x
-            button.style.transform = `translate(${x}px,${anchor.y}px) translate(-50%,-50%)`
+            const halfWidth = labelSpace(anchor, outline, false)
+            const halfHeight = labelSpace(anchor, outline, true)
+            const vertical = halfWidth < 45 && halfHeight > halfWidth * 1.6
+            const half = vertical ? halfHeight : halfWidth
+            button.dataset.compact = String(vertical || half < 55 || halfHeight < 18)
+            button.style.maxWidth = Math.max(12, Math.min(200, 2 * half - 6)) + 'px'
+            const sensors = sensorPositions.get(zone.id) || []
+            const axis = vertical ? {x:anchor.y, y:anchor.x} : anchor
+            const along = chooseLabelX(axis, half - 3, button.offsetWidth, button.offsetHeight,
+              vertical ? sensors.map(p => ({x:p.y, y:p.x})) : sensors) ?? axis.x
+            button.style.transform = `translate(${vertical ? anchor.x : along}px,${vertical ? along : anchor.y}px) translate(-50%,-50%) rotate(${vertical ? -90 : 0}deg)`
             button.style.visibility = anchor.visible ? 'visible' : 'hidden'
             continue
           }
@@ -211,6 +235,7 @@ export default function FarmPlanScene({plan:source,areas,onAreaSelect,selectedAr
         if(dragged){setHovered(hit(event)?.id || null);return}
         if(!interactive(event))select(start.areaId)
       }}>
+      {floorMode && lineRooms.length>0 && <FloorLineOverlay rooms={lineRooms} dimensions={source.dimensions} onReady={registerLines} />}
       <svg className="nc-farm-zone-outlines" aria-hidden="true">{plan.zones.map(zone=><polygon key={zone.id} data-map-area={farmHeatmap ? zone.areaId : undefined} data-thermal={farmHeatmap?.areas.get(zone.areaId || '')?.hasHeatmap} data-active={floorMode ? zone.id===hoverAreaId : zone.id===emphasis.areaId} ref={el=>{if(el)polygons.current.set(zone.id,el);else polygons.current.delete(zone.id)}} />)}</svg>
       {floorMode && floorHeatmap && document.areas[0] && <FloorSensorMarkers areaId={document.areas[0].id} floor={floorHeatmap} origin={zoneBounds(document.areas[0])} elements={sensorElements} />}
       {farmHeatmap && document.areas.map(area => {
@@ -220,7 +245,7 @@ export default function FarmPlanScene({plan:source,areas,onAreaSelect,selectedAr
       {!isolatedAreaId && plan.zones.map(zone=>{
         const area=areas.find(a=>a.id===zone.areaId),name=area?.name || zone.name
         const tile = farmHeatmap?.areas.get(zone.id)
-        return <button type="button" key={zone.id} className="nc-farm-zone-label" data-orbit-area={zone.id} data-heatmap-area={tile ? zone.id : undefined} title={tile ? name + ' · ' + tile.caption : area ? name : `${name} · ${lt ? 'Neišsaugota' : 'Unsaved'}`} ref={el=>{if(el)labels.current.set(zone.id,el);else labels.current.delete(zone.id)}} disabled={!area || !onAreaSelect} data-hovered={zone.id===hoverAreaId} data-muted={!comparison && !!hoverAreaId && zone.id!==hoverAreaId} data-selected={zone.id===selectedAreaId} aria-pressed={selectedAreaId===undefined ? undefined : zone.id===selectedAreaId} onPointerEnter={()=>hover(zone.id)} onPointerLeave={()=>hover(null)} onFocus={()=>hover(zone.id)} onBlur={()=>hover(null)} onClick={event=>{if(!event.detail || !suppressLabelClick.current)select(area?.id)}}><span>{name}</span>{tile && <small>{tile.caption}</small>}</button>
+        return <button type="button" key={zone.id} className="nc-farm-zone-label" data-orbit-area={zone.id} data-heatmap-area={tile ? zone.id : undefined} aria-label={tile ? name + ' · ' + tile.caption : undefined} title={tile ? name + ' · ' + tile.caption : area ? name : `${name} · ${lt ? 'Neišsaugota' : 'Unsaved'}`} ref={el=>{if(el)labels.current.set(zone.id,el);else labels.current.delete(zone.id)}} disabled={!area || !onAreaSelect} data-hovered={zone.id===hoverAreaId} data-muted={!comparison && !!hoverAreaId && zone.id!==hoverAreaId} data-selected={zone.id===selectedAreaId} aria-pressed={selectedAreaId===undefined ? undefined : zone.id===selectedAreaId} onPointerEnter={()=>hover(zone.id)} onPointerLeave={()=>hover(null)} onFocus={()=>hover(zone.id)} onBlur={()=>hover(null)} onClick={event=>{if(!event.detail || !suppressLabelClick.current)select(area?.id)}}><span>{name}</span>{tile && <small>{tile.caption}</small>}</button>
       })}
       <div className="nc-farm-camera" role="group" aria-label={lt ? 'Žemėlapio valdymas' : 'Map controls'} onPointerEnter={() => hover(null)}>
         <button type="button" aria-label={lt ? 'Priartinti' : 'Zoom in'} title={lt ? 'Priartinti' : 'Zoom in'}

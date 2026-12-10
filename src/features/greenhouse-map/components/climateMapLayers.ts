@@ -2,7 +2,7 @@ import type { GreenhouseMap, GreenhouseObject, MetricKey } from '../model'
 import { getMetricMeasurementTime, getMetricMeasurementValue } from '../heatmap/heatmapMetrics'
 import { createContourPaths } from '../heatmap/contourLines'
 import type { HeatmapGrid } from '../heatmap/heatmapTypes'
-import { drawFloorFootprints } from './floorFootprints'
+import { drawFloorFootprints, type FloorLine } from './floorFootprints'
 
 export const MIN_HEATMAP_SENSOR_COUNT = 3
 
@@ -46,19 +46,9 @@ export function composeMapLayer(map: GreenhouseMap, objects: GreenhouseObject[],
   const ctx = canvas.getContext('2d')
   if (!ctx) throw new Error('Canvas 2D unavailable')
   if (raster) ctx.drawImage(raster, 0, 0, canvas.width, canvas.height)
-  for (const path of contourPaths) {
-    ctx.beginPath()
-    for (let i = 0; i < path.points.length; i += 2) {
-      const x = path.points[i] / widthM * canvas.width
-      const y = path.points[i+1] / lengthM * canvas.height
-      if (i === 0) ctx.moveTo(x,y)
-      else ctx.lineTo(x,y)
-    }
-    ctx.strokeStyle = path.confidence < .35 ? 'rgba(36,79,67,.28)' : 'rgba(36,79,67,.52)'
-    ctx.setLineDash(path.confidence < .35 ? [5,4] : [])
-    ctx.lineWidth = 1.2
-    ctx.stroke()
-  }
-  drawFloorFootprints(ctx, map, objects)
-  return canvas
+  const lines: FloorLine[] = contourPaths.map(path => ({
+    kind: path.confidence < .35 ? 'uncertain' : 'contour', points: path.points,
+  }))
+  lines.push(...drawFloorFootprints(ctx, map, objects))
+  return { canvas, lines }
 }

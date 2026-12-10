@@ -379,7 +379,7 @@ for(const engine of ['WebGPU','WebGL'] as const){
   })
 }
 
-async function openMappedFarm(page: Page, hasFarmPlan = true, placedCount = 3) {
+async function openMappedFarm(page: Page, hasFarmPlan = true, placedCount = 3, largeSecondRoom = false) {
   const session = { userId: 'farm-section', organizationId: 'test' }
   await page.addInitScript(() => localStorage.setItem('neurocrop-interface-language-v1', 'en'))
   const now = new Date().toISOString(), api = 'http://farm-section.test'
@@ -391,9 +391,16 @@ async function openMappedFarm(page: Page, hasFarmPlan = true, placedCount = 3) {
     heatmapSettings: { enabled: true, metric: 'air-temperature', interpolationMethod: 'idw', idwPower: 2, cellSizeM: .25, nearestSensorCount: 5, minimumSensorCount: 2, maxInfluenceDistanceM: 15, maxReadingAgeMinutes: 30, opacity: .88, scaleMode: 'auto', showConfidence: true },
     objects: [...nodes.slice(0,placedCount).map(node => ({ id: node.devEui, type: 'sensor-node', name: node.displayName, xM: node.x, yM: node.y, widthM: .2, lengthM: .2, rotationDeg: 0, visible: true, layerId: 'sensors', metadata: { sensor: node } })), { id: 'table', type: 'growing-table', name: 'Growing table', xM: 1, yM: 2, widthM: 5, lengthM: 1, rotationDeg: 0, visible: true, layerId: 'cultivation', metadata: {} }],
   }
-  const otherMap = { ...map, id: 'b-map', areaId: 'b', name: 'Room 2', objects: [] }
-  const rectangle = (x: number) => [{ xM: x, yM: 0 }, { xM: x + 8, yM: 0 }, { xM: x + 8, yM: 5 }, { xM: x, yM: 5 }]
-  const contexts = Object.fromEntries(areas.map((area, i) => [area.id, { area, mapEnabled: true, nodes: i ? [] : nodes, revision: 1, updatedAt: now, sections: [], profiles: [], permissions: { canEdit: true }, map: i ? otherMap : map }]))
+  const otherNodes = largeSecondRoom ? nodes.map((node,i) => ({
+    ...node, devEui: '001122334455661'+i, displayName: 'Greenhouse sensor '+(i+1), areaId:'b', x:node.x*1.6, y:node.y*5,
+  })) : []
+  const otherSensors = otherNodes.map(node => ({
+    id:node.devEui, type:'sensor-node', name:node.displayName, xM:node.x, yM:node.y, widthM:.2, lengthM:.2,
+    rotationDeg:0, visible:true, layerId:'sensors', metadata:{sensor:node},
+  }))
+  const otherMap = { ...map, id: 'b-map', areaId: 'b', name: 'Room 2', dimensions: largeSecondRoom ? {widthM:12,lengthM:28,heightM:3} : map.dimensions, objects: largeSecondRoom ? [...otherSensors,{...map.objects.at(-1)!, rotationDeg:30}] : [] }
+  const rectangle = (x: number, w = 8, h = 5) => [{ xM: x, yM: 0 }, { xM: x + w, yM: 0 }, { xM: x + w, yM: h }, { xM: x, yM: h }]
+  const contexts = Object.fromEntries(areas.map((area, i) => [area.id, { area, mapEnabled: true, nodes: i ? otherNodes : nodes, revision: 1, updatedAt: now, sections: [], profiles: [], permissions: { canEdit: true }, map: i ? otherMap : map }]))
   await page.route('**/runtime-config.js*', route => route.fulfill({ contentType: 'application/javascript', body: `window.NEUROCROP_CONFIG={apiBaseUrl:'${api}'};` }))
   await page.route(`${api}/**`, async route => {
     const path = new URL(route.request().url()).pathname
@@ -404,7 +411,7 @@ async function openMappedFarm(page: Page, hasFarmPlan = true, placedCount = 3) {
     if (path === '/nodes') data = { nodes }
     if (path === '/crop-profiles') data = { profiles: [] }
     if (path === '/dashboard') data = { sites: areas.map(area => ({ ...area, zones: area.id === 'a' ? [{ id: 's', name: 'Room 1', sensorCount: 3, conditionStatus: 'optimal', score: 90 }] : [] })) }
-    if (path === '/farm-plan') data = { draftScope: session.organizationId + ':' + session.userId, revision: hasFarmPlan ? 1 : 0, updatedAt: hasFarmPlan ? now : null, areas, permissions: { canEdit: true }, plan: { version: 2, name: 'Test farm', dimensions: { widthM: 20, lengthM: 10 }, areas: hasFarmPlan ? areas.map((area, i) => ({ ...area, height: 3, polygon: rectangle(i * 9) })) : [] }, layouts: areas.map(area => ({ areaId: area.id, map: contexts[area.id].map, revision: 1 })) }
+    if (path === '/farm-plan') data = { draftScope: session.organizationId + ':' + session.userId, revision: hasFarmPlan ? 1 : 0, updatedAt: hasFarmPlan ? now : null, areas, permissions: { canEdit: true }, plan: { version: 2, name: 'Test farm', dimensions: largeSecondRoom ? {widthM:24,lengthM:30} : {widthM:20,lengthM:10}, areas: hasFarmPlan ? areas.map((area, i) => ({ ...area, height: 3, polygon: i && largeSecondRoom ? rectangle(9,12,28) : rectangle(i * 9) })) : [] }, layouts: areas.map(area => ({ areaId: area.id, map: contexts[area.id].map, revision: 1 })) }
     if (path === '/areas/a/map') data = contexts.a
     if (path === '/areas/b/map') data = contexts.b
     if (path.endsWith('/map/history')) data = { from: now, to: now, stepMinutes: 15, frames: [], layouts: [] }
@@ -415,6 +422,34 @@ async function openMappedFarm(page: Page, hasFarmPlan = true, placedCount = 3) {
   await page.locator('[data-product-choice="greenhouse"]').click()
   return session
 }
+
+test('Heatmap outlines stay uniform across room sizes and zoom levels', async ({page}) => {
+  await openMappedFarm(page, true, 3, true)
+  const scene = page.locator('.nc-farm-scene')
+  await page.getByRole('group', {name:'Whole farm view'}).getByRole('button', {name:'2D heatmap'}).click()
+  const small = scene.locator('[data-line-area="a"] .nc-footprint-line')
+  const large = scene.locator('[data-line-area="b"] .nc-footprint-line')
+  for (const outline of [small,large]) {
+    await expect(outline).toHaveAttribute('d', /^M.+Z$/)
+    await expect(outline).toHaveCSS('stroke-width', '1px')
+    await expect(outline).toHaveCSS('stroke-dasharray', '4px, 3px')
+  }
+  for (const id of ['a','b']) {
+    await expect(scene.locator('[data-map-area="'+id+'"]')).toHaveAttribute('data-thermal','true')
+    await expect(scene.locator('[data-line-area="'+id+'"] .nc-floor-contour').first()).toHaveAttribute('d', /^M/)
+  }
+  await scene.screenshot({path:test.info().outputPath('whole-farm.png')})
+  const before = await small.getAttribute('d')
+  await scene.getByRole('slider',{name:'Map zoom'}).fill('140')
+  await expect(small).not.toHaveAttribute('d', before!)
+  await expect(large).toHaveCSS('stroke-width','1px')
+  await expect(scene.locator('[data-heatmap-area="a"]')).toHaveCSS('background-color','rgba(0, 0, 0, 0)')
+  await page.getByRole('combobox',{name:'Choose an Area to inspect'}).selectOption('a')
+  await expect(small).toHaveAttribute('d', /^M.+Z$/)
+  await expect(large).toHaveCount(0)
+  await scene.getByRole('button',{name:'Section sensor 1',exact:true}).hover()
+  await expect(scene.getByRole('tooltip')).toContainText('Section sensor 1')
+})
 
 test('Farm plan keeps the Node list open across placements and recentres a panned room', async ({page}) => {
   await openMappedFarm(page,true,1)

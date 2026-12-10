@@ -14,12 +14,13 @@ import { isWallMountedType, snapRectangleBounds, snapRectanglePosition, snapObje
 import { METRICS, OBJECT_LIBRARY, type GreenhouseMap, type GreenhouseObject, type MapMode, type ObjectType } from '../model'
 
 import { MapSensorDetails, type MapSensorPoint, type SensorDisplay } from './MapSensorDetails'
-import { objectPlanPose } from './floorFootprints'
+import { objectPlanPose, type FloorLine } from './floorFootprints'
 
 import { composeMapLayer, mapContourPaths, mapSensorPoints, MIN_HEATMAP_SENSOR_COUNT } from './climateMapLayers'
 
 export type FloorHeatmap = SensorDisplay & {
   image: ImageData
+  lines: FloorLine[]
   widthM: number
   lengthM: number
   hasHeatmap: boolean
@@ -718,9 +719,9 @@ export default function GreenhouseCanvas({ map, mode, readOnly = false, showObje
       && heatmap.soilEcDepthCm === (metric === 'soil-ec' ? soilEcDepthCm : undefined)
     const { widthM, lengthM } = map.dimensions
     const objects = orderedObjects.filter(object => object.visible && visibleLayers.get(object.layerId)?.visible)
-    const canvas = composeMapLayer(map, objects, hasHeatmap ? heatmap.canvas : null, hasHeatmap ? contourPaths : [], 1024)
+    const { canvas, lines } = composeMapLayer(map, objects, hasHeatmap ? heatmap.canvas : null, hasHeatmap ? contourPaths : [], 1024)
     const ctx = canvas.getContext('2d')!
-    onFloorHeatmap({ image: ctx.getImageData(0, 0, canvas.width, canvas.height), widthM, lengthM,
+    onFloorHeatmap({ lines, image: ctx.getImageData(0, 0, canvas.width, canvas.height), widthM, lengthM,
       hasHeatmap, sensors: readOnlySensorPoints, metric, soilEcDepthCm, freshnessReferenceMs, language })
   }, [onFloorHeatmap, heatmap, map, colorMode, soilEcDepthCm, contourPaths, insufficientHeatmapSources,
     orderedObjects, visibleLayers, readOnlySensorPoints, freshnessReferenceMs, language])
