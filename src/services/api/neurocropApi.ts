@@ -114,6 +114,7 @@ export const neurocropApi = {
   saveAreaCultivation: (areaId:string,cropProfile:string|null) => structuralMutation(`/areas/${encoded(areaId)}/cultivation`, {method:'PATCH',body:json({cropProfile})}),
   getNodes: (sectionId?: string) => request(`/nodes${queryString({ sectionId })}`),
   createArea: (payload: Payload) => structuralMutation('/areas', { method: 'POST', body: json(payload) }),
+  renameArea: (id:string,name:string,expectedName:string) => structuralMutation(`/areas/${encoded(id)}/name`,{method:'PATCH',body:json({name,expectedName})}),
   updateArea: (id: string, payload: Payload) => structuralMutation(`/areas/${encoded(id)}`, { method: 'PATCH', body: json(payload) }),
   setAreaMapEnabled: (id: string, enabled: boolean) => structuralMutation(`/areas/${encoded(id)}/map-status`, { method: 'PATCH', body: json({ enabled }) }),
   deleteArea: (id: string, options: { keepSections?: boolean } = {}) => structuralMutation(`/areas/${encoded(id)}${queryString({ keepSections: options.keepSections ? 'true' : undefined })}`, { method: 'DELETE' }),

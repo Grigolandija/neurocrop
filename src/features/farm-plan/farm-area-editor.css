@@ -234,8 +234,6 @@
 .nfa-properties .nfa-cultivation .nfa-inline-form > button { min-height: var(--control-height-sm); padding-block: 5px; }
 .nfa-properties .nfa-cultivation .nfa-inline-form > .nfa-hint { margin: 0; }
 .nfa-cultivation .nfa-inline-form { margin: 0 0 12px; }
-.nfa-growing-groups { margin-top: 10px; }
-.nfa-growing-groups > .nfa-inline-form { padding: 12px 0; border-top: 1px solid var(--color-border); }
 
 /* Quiet architectural linework gives the plan hierarchy without adding labels or controls. */
 .nfa-room-caption { pointer-events: none; }

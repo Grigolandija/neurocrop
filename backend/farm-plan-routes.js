@@ -28,6 +28,40 @@ const farmLayouts=async(database,organizationId,plan,revision)=>{
 };
 const emptyPlan=()=>({version:1,dimensions:{widthM:50,lengthM:34},buildings:[],rooms:[],zones:[]});
 export function registerFarmPlanRoutes(app,{database={pool,query}}={}){
+  app.patch('/areas/:areaId/name',requireUserAuth,requireRole('owner','admin','grower'),async(req,res,next)=>{
+    const organizationId=req.user.organizationId, areaId=req.params.areaId, name=req.body?.name;
+    if(typeof name!=='string' || !name.trim() || name.trim().length>120)return res.status(400).json({error:{code:'VALIDATION_ERROR',message:'Enter an area name of 1–120 characters.'}});
+    let client;
+    try{
+      client=await database.pool.connect();
+      await client.query('BEGIN');
+      // Match the plan writer's lock order. A stale open drawing must conflict when saved.
+      const {rows:[farm]}=await client.query('SELECT plan_data,revision FROM farm_plans WHERE organization_id=$1 FOR UPDATE',[organizationId]);
+      const {rows:[area]}=await client.query('SELECT id,name FROM areas WHERE organization_id=$1 AND id=$2 FOR UPDATE',[organizationId,areaId]);
+      if(!area || (req.body.expectedName!==undefined && req.body.expectedName!==area.name)){
+        await client.query('ROLLBACK');
+        return res.status(area ? 409 : 404).json({error:area ? {code:'AREA_CHANGED',message:'Area name changed. Refresh and try again.'} : {code:'NOT_FOUND',message:'Area not found'}});
+      }
+      const newName=name.trim();
+      if(area.name!==newName)await client.query('UPDATE areas SET name=$3 WHERE organization_id=$1 AND id=$2',[organizationId,areaId,newName]);
+      if(farm){
+        const {rows:links}=await client.query('SELECT zone_id FROM farm_plan_area_links WHERE organization_id=$1 AND area_id=$2',[organizationId,areaId]);
+        const linked=new Set(links.map(link=>link.zone_id));
+        const shapes=farm.plan_data.version===2 ? farm.plan_data.areas : farm.plan_data.zones;
+        const renamed=shapes.filter(shape=>linked.has(shape.id) && shape.name!==newName);
+        if(renamed.length){
+          for(const shape of renamed)shape.name=newName;
+          const data=JSON.stringify(farm.plan_data), revision=farm.revision+1;
+          await client.query('UPDATE farm_plans SET plan_data=$2::jsonb,revision=$3,updated_by=$4,updated_at=now() WHERE organization_id=$1',[organizationId,data,revision,req.user.id]);
+          await client.query('INSERT INTO farm_plan_history (organization_id,revision,plan_data,saved_by) VALUES ($1,$2,$3::jsonb,$4)',[organizationId,revision,data,req.user.id]);
+          await client.query('DELETE FROM farm_plan_history WHERE organization_id=$1 AND revision<=$2',[organizationId,revision-50]);
+        }
+      }
+      await client.query('COMMIT');
+      res.json({area:{id:areaId,name:newName}});
+    }catch(error){if(client)await client.query('ROLLBACK');next(error);}
+    finally{client?.release();}
+  });
   app.get('/farm-plan',requireUserAuth,async(req,res,next)=>{
     const organizationId=req.user.organizationId;
     try{
