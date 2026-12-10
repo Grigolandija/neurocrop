@@ -648,3 +648,7 @@ body.designer-app .nc-trends-section-search input {
   .designer-app .nc-trends-kpis article { border-right: 0; border-bottom: 1px solid var(--trends-line); }
   .designer-app .nc-trends-kpis article:last-child { border-bottom: 0; }
 }
+
+@media (min-width: 1200px) {
+  .designer-app .nc-trends-context.nc-trends-one-group { grid-template-columns: minmax(200px, 1fr) auto auto auto; }
+}

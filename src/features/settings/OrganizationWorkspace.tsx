@@ -1,6 +1,6 @@
 import { getInterfaceLanguage, translateInterfaceText as tx } from '../../i18n'
 import { useEffect, useState, type FormEvent } from 'react'
-import { useNavigate } from 'react-router'
+import { useLocation, useNavigate } from 'react-router'
 import { neurocropApi } from '../../services/api/neurocropApi'
 import '../../styles/settings-workspace.css'
 
@@ -40,6 +40,7 @@ function errorMessage(reason: unknown) {
 
 export default function OrganizationWorkspace() {
   const navigate = useNavigate()
+  const {hash} = useLocation()
   const [user, setUser] = useState<User | null>(null)
   const [memberships, setMemberships] = useState<Membership[]>([])
   const [members, setMembers] = useState<Member[]>([])
@@ -48,6 +49,9 @@ export default function OrganizationWorkspace() {
   const [sections, setSections] = useState<Section[]>([])
   const [nodes, setNodes] = useState<Node[]>([])
   const [loading, setLoading] = useState(true)
+  useEffect(() => {
+    if (!loading && hash === '#team') document.getElementById('team')?.focus()
+  }, [loading, hash])
   const [busyKey, setBusyKey] = useState('')
   const [feedback, setFeedback] = useState<{ tone: 'success' | 'warning'; text: string } | null>(null)
   const [editingName, setEditingName] = useState(false)
@@ -254,7 +258,7 @@ export default function OrganizationWorkspace() {
       </div>
     </section>
 
-    <section className="nc-organization-team">
+    <section className="nc-organization-team" id="team" tabIndex={-1}>
       <header><div><p>{tx("Organization access")}</p><h2>{tx("Members and roles")}</h2><span>{tx("People listed here can only access organizations where they hold a membership.")}</span></div><label><i className="fa-solid fa-magnifying-glass" /><input type="search" value={memberQuery} onChange={(event) => setMemberQuery(event.target.value)} placeholder={tx("Search members")} /></label></header>
       {canManage ? <form className="nc-organization-invite" onSubmit={inviteMember}><div><strong>{tx("Invite a member")}</strong><span>{tx("Access begins after the invitation is accepted.")}</span></div><label><span>{tx("Email address")}</span><input type="email" required value={inviteEmail} onChange={(event) => setInviteEmail(event.target.value)} placeholder="grower@company.com" /></label><label><span>{tx("Role")}</span><select value={inviteRole} onChange={(event) => setInviteRole(event.target.value)}><option value="grower">{tx("Grower")}</option><option value="technician">{tx("Technician")}</option><option value="viewer">{tx("Viewer")}</option>{user?.role === 'owner' ? <option value="admin">{tx("Admin")}</option> : null}</select></label><button disabled={busyKey === 'invite'}><i className="fa-solid fa-paper-plane" />{busyKey === 'invite' ?tx("Sending…") :tx("Send invite")}</button></form> : null}
       <div className="nc-admin-table-wrap"><table><thead><tr><th>{tx("Member")}</th><th>{tx("Role")}</th><th>{tx("Joined")}</th><th>{tx("Activity")}</th>{canManage ? <th><span className="sr-only">{tx("Actions")}</span></th> : null}</tr></thead><tbody>{filteredMembers.map((member) => <tr key={member.id}><td><div className="nc-admin-person"><span>{initials(member.name || member.email)}</span><div><strong>{member.name ||tx("Unnamed member")}</strong><small>{member.email}</small></div></div></td><td><select value={member.role} disabled={!canChangeMemberRole(member) || busyKey === `role-${member.id}`} onChange={(event) => void updateRole(member, event.target.value)}><option value="owner" disabled>{tx("Owner")}</option><option value="admin">{tx("Admin")}</option><option value="grower">{tx("Grower")}</option><option value="technician">{tx("Technician")}</option><option value="viewer">{tx("Viewer")}</option></select></td><td>{formatDate(member.joinedAt)}</td><td><div className="nc-member-activity"><span className="nc-settings-status" data-tone={member.online ? 'success' : undefined}><i />{member.online ? tx('Online') : tx('Offline')}</span>{member.online ? null : <small>{formatLastActivity(member.lastActiveAt)}</small>}</div></td>{canManage ? <td>{canRemoveMember(member) ? <button className="nc-admin-text-danger" disabled={busyKey === `remove-${member.id}`} onClick={() => void removeMember(member)}>{busyKey === `remove-${member.id}` ? tx("Removing…") : tx("Remove")}</button> : <span className="nc-admin-readonly">{tx("Protected")}</span>}</td> : null}</tr>)}{!filteredMembers.length && !loading ? <tr><td colSpan={canManage ? 5 : 4}><div className="nc-settings-empty">{tx("No matching members.")}</div></td></tr> : null}</tbody></table></div>

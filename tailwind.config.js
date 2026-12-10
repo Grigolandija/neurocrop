@@ -7,8 +7,9 @@ export default {
   theme: {
     extend: {
       fontFamily: {
-        sans: ['Manrope', 'sans-serif'],
-        display: ['Space Grotesk', 'sans-serif'],
+        sans: ['var(--font-ui)'],
+        display: ['var(--font-ui)'],
+        mono: ['var(--font-ui)'],
       },
       colors: {
         pine: '#21473B',

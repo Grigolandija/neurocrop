@@ -1,7 +1,8 @@
 import AreaTemperatureWorkflow from './AreaTemperatureWorkflow'
 import { getInterfaceLanguage, translateInterfaceText as tx } from '../../i18n'
-import { lazy, Suspense, useEffect, useMemo, useState } from 'react'
+import { lazy, Suspense, useContext, useEffect, useMemo, useState } from 'react'
 import { useLocation, useNavigate } from 'react-router'
+import { WorkspaceRole } from '../../state/workspaceRole'
 import { neurocropApi } from '../../services/api/neurocropApi'
 import { openTrend, setDashboardContext, useDashboardState } from '../../state/dashboardStore'
 import { metricDefinitions } from '../../domain/metricRegistry'
@@ -784,6 +785,7 @@ function ActionWorkflow({ actions, rows, areaName, onClose }: {
 }
 
 export default function OverviewWorkspace() {
+  const viewer = useContext(WorkspaceRole) === 'viewer'
   const location = useLocation()
   const navigate = useNavigate()
   const dashboardState = useDashboardState()
@@ -970,9 +972,9 @@ export default function OverviewWorkspace() {
         ? isLt ? `Visos ${model.rows.length} sekcijos stabilios` : `All ${model.rows.length} sections stable`
         : isLt ? 'Dalis sekcijų nepatvirtinta' : 'Some sections are unverified'
   const primaryReviewRow = actionRows[0] || watchRows[0] || null
-  const primaryActionLabel = primaryReviewRow && reviewRows.length === 1
+  const primaryActionLabel = actionRows.length > 0 && primaryReviewRow && reviewRows.length === 1
     ? isLt ? `Pradėti svarbiausią darbą` : `Start highest-priority task`
-    : isLt ? `Peržiūrėti ${reviewRows.length} rekomenduojamas patikras` : `Review ${reviewRows.length} recommended checks`
+    : (isLt ? 'Peržiūrėti rekomenduojamas patikras' : reviewRows.length === 1 ? 'Review recommended check' : 'Review recommended checks')
   const primaryRisk = model.priority || reviewActions[0] || null
   const priorityTrend = String(primaryRisk?.trend || 'new')
   const priorityAffected = Number(primaryRisk?.affectedNodes || 0)
@@ -1006,6 +1008,29 @@ export default function OverviewWorkspace() {
   const overviewTone = stable ? 'stable' : model.priority ? 'action' : watchRows.length ? 'watch' : 'unknown'
 
   return <div className={`nc-overview ${overviewTone}`} data-nc-react-workspace="overview" data-overview-heatmap-settled={!activeAreaOption?.mapEnabled ? 'true' : undefined}>
+    <section className="nc-overview-insights" aria-label={tx("Operational overview")}>
+      <article className="nc-overview-climate-card">
+        <Suspense fallback={<div className="nc-climate-map-state" data-state="loading" aria-busy="true"><i className="fa-solid fa-spinner fa-spin" /><strong>{tx("Loading live climate map…")}</strong></div>}>
+          <OverviewFarmPlan areaStatus={<div className="nc-overview-map-status">
+        <strong>{activeAreaOption?.name}</strong><span><i />{model.reporting}</span>
+        <span>{model.updated}</span>
+        <span>{actionRows.length} {tx("actions ·")} {watchRows.length} {tx("watch conditions")}</span>
+        <button type="button" onClick={() => navigate('/diagnostics')}>{isLt ? 'Diagnostika ir ataskaitos' : 'Diagnostics & reports'}</button>
+        <button type="button" onClick={openAreaEvidence}>{tx("Open Area analysis")} <i className="fa-solid fa-arrow-right" /></button>
+      </div>} enabled={neurocropApi.isConnected()} areaId={model.areaId} areaOptions={areaOptions} refreshToken={refreshKey} onAreaSelect={changeArea} metric={mapMetric} onMetricChange={setMapMetric} signalReady={!!activeAreaOption?.mapEnabled} renderMap={(navigation, only2D, onFloorHeatmap) => activeAreaOption?.mapEnabled ? <ReadingsClimateMap
+            areaId={model.areaId}
+            refreshToken={refreshKey}
+            presentation="overview"
+            onFloorHeatmap={onFloorHeatmap}
+            only2D={only2D}
+            metric={mapMetric}
+            onMetricChange={setMapMetric}
+            areaNavigation={navigation}
+          /> : null} />
+        </Suspense>
+        {neurocropApi.isConnected() && <AreaTemperatureWorkflow refreshToken={refreshKey} />}
+      </article>
+    </section>
     <section className="nc-overview-stage">
       <div className="nc-overview-main">
         <section className="nc-overview-copy" aria-live="polite">
@@ -1022,7 +1047,7 @@ export default function OverviewWorkspace() {
           <h1>{headline}</h1>
           <p>{explanation}</p>
           <div className="nc-overview-actions-slot">
-            {model.priority
+            {viewer && (model.priority || effectiveWatchActions.length > 0) ? <button className="nc-overview-action" type="button" onClick={() => navigate('/history?' + new URLSearchParams({area: model.areaId, section: primaryReviewRow?.id || '', metric: primaryRisk?.metricId || 'airTemp'}))}>{isLt ? 'Peržiūrėti matavimus' : 'View measurements'}<i className="fa-solid fa-arrow-right" /></button> : model.priority
               ? <button className="nc-overview-action" type="button" onClick={() => setActionOpen(true)}>{primaryActionLabel}<i className="fa-solid fa-arrow-right" /></button>
               : stable
                 ? <div className="nc-overview-normal"><i className="fa-regular fa-circle-check" />{tx("No action required")}</div>
@@ -1089,28 +1114,6 @@ export default function OverviewWorkspace() {
         </figure>
       </div>
 
-    </section>
-    <section className="nc-overview-insights" aria-label={tx("Operational overview")}>
-      <article className="nc-overview-climate-card">
-      <div className="nc-overview-map-status">
-        <span><i />{model.reporting}</span>
-        <span>{model.updated}</span>
-        <span>{actionRows.length} {tx("actions ·")} {watchRows.length} {tx("watch conditions")}</span>
-        <button type="button" onClick={() => navigate('/diagnostics')}>{isLt ? 'Diagnostika ir ataskaitos' : 'Diagnostics & reports'}</button>
-        <button type="button" onClick={openAreaEvidence}>{tx("Open Area analysis")} <i className="fa-solid fa-arrow-right" /></button>
-      </div>
-        {neurocropApi.isConnected() && <AreaTemperatureWorkflow refreshToken={refreshKey} />}
-        <Suspense fallback={<div className="nc-climate-map-state" data-state="loading" aria-busy="true"><i className="fa-solid fa-spinner fa-spin" /><strong>{tx("Loading live climate map…")}</strong></div>}>
-          <OverviewFarmPlan enabled={neurocropApi.isConnected()} areaId={model.areaId} refreshToken={refreshKey} onAreaSelect={changeArea} metric={mapMetric} onMetricChange={setMapMetric} signalReady={!!activeAreaOption?.mapEnabled} renderMap={navigation => activeAreaOption?.mapEnabled ? <ReadingsClimateMap
-            areaId={model.areaId}
-            refreshToken={refreshKey}
-            presentation="overview"
-            metric={mapMetric}
-            onMetricChange={setMapMetric}
-            areaNavigation={navigation || <nav className="nc-area-tabs" role="tablist" aria-label={tx("Choose Area for climate snapshot")}>{areaOptions.filter((area) => area.mapEnabled).map((area) => <button type="button" role="tab" aria-selected={area.id === model.areaId} className={area.id === model.areaId ? 'active' : ''} onClick={() => changeArea(area.id)} key={area.id}>{area.name}<b aria-label={`${area.sectionCount} sections`}>{area.sectionCount}</b></button>)}</nav>}
-          /> : null} />
-        </Suspense>
-      </article>
     </section>
     {evidenceOpen ? <EvidenceDrawer model={model} row={selectedEvidenceRow} onClose={() => setEvidenceOpen(false)} /> : null}
     {actionOpen && reviewActions.length ? <ActionWorkflow actions={reviewActions} rows={reviewRows} areaName={model.areaName} onClose={() => { setActionOpen(false); setRefreshKey((value) => value + 1) }} /> : null}

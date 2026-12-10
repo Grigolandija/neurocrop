@@ -24,19 +24,36 @@ type ShellProps = {
 
 type NodeSummary = { id: string; name: string; batteryPercent: number | null }
 
-const navigation = [
-  { route: '/', action: 'overview', label: 'Overview', icon: 'fa-chart-pie' },
-  { route: '/diagnostics', action: 'diagnostics', label: 'Diagnostics', icon: 'fa-stethoscope' },
-  { route: '/farm-plan', action: 'farm-plan', label: 'Farm plan', icon: 'fa-draw-polygon' },
-  { route: '/areas', action: 'sites', label: 'Areas', icon: 'fa-map' },
-  { route: '/nodes', action: 'nodes', label: 'Nodes', icon: 'fa-microchip' },
-  { route: '/readings', action: 'readings', label: 'Readings', icon: 'fa-wave-square' },
-  { route: '/greenhouse-live', action: 'climate-3d', label: '3D view', icon: 'fa-cube' },
-  { route: '/history', action: 'history', label: 'Trends', icon: 'fa-chart-line' },
-  { route: '/alerts', action: 'alerts', label: 'Alerts', icon: 'fa-bell' },
-  { route: '/actions', action: 'actions', label: 'Actions', icon: 'fa-list-check' },
-  { route: '/crop-profiles', action: 'crop-profiles', label: 'Profiles', icon: 'fa-sliders' },
-  { route: '/simulator', action: 'simulator', label: 'Simulator', icon: 'fa-flask', beta: true },
+const overview = { route: '/', action: 'overview', label: 'Overview', icon: 'fa-chart-pie' }
+const navigationGroups = [
+  {
+    en: 'Sensors and readings', lt: 'Jutikliai ir matavimai',
+    links: [
+      { route: '/nodes', action: 'nodes', label: 'Nodes', icon: 'fa-microchip' },
+      { route: '/readings', action: 'readings', label: 'Readings', icon: 'fa-wave-square' },
+      { route: '/history', action: 'history', label: 'Trends', icon: 'fa-chart-line' },
+    ],
+  },
+  {
+    en: 'Alerts and actions', lt: 'Perspėjimai ir darbai',
+    links: [
+      { route: '/alerts', action: 'alerts', label: 'Alerts', icon: 'fa-bell' },
+      { route: '/actions', action: 'actions', label: 'Actions', icon: 'fa-list-check' },
+      { route: '/diagnostics', action: 'diagnostics', label: 'Diagnostics', icon: 'fa-stethoscope' },
+    ],
+  },
+  {
+    en: 'Farm management', lt: 'Ūkio valdymas',
+    links: [
+      { route: '/farm-plan', action: 'farm-plan', label: 'Farm plan', icon: 'fa-draw-polygon' },
+      { route: '/areas', action: 'sites', label: 'Areas', icon: 'fa-map' },
+      { route: '/crop-profiles', action: 'crop-profiles', label: 'Profiles', icon: 'fa-sliders' },
+    ],
+  },
+  { en: 'Tools', lt: 'Įrankiai', links: [
+      { route: '/simulator', action: 'simulator', label: 'Simulator', icon: 'fa-flask', beta: true },
+    ],
+  },
 ] as const
 
 const management = [
@@ -240,8 +257,13 @@ export default function DashboardShell({ user, onSignOut, onPrefetchRoute, child
         <aside id="dashboardSidebar" className={`dashboard-sidebar rail hidden shrink-0 xl:flex xl:flex-col${mobileOpen ? ' rail-open' : ''}`} aria-label="Primary navigation">
           <div className="rail-brand"><span className="brand-mark"><i className="fa-solid fa-seedling" /></span><span className="brand-word"><strong>Neuro</strong>{tx("Crop")}</span><button className="rail-close" type="button" aria-label={t('Close navigation')} onClick={() => setMobileOpen(false)}><i className="fa-solid fa-xmark" /></button></div>
           <nav className="rail-nav">
-            <p className="rail-label">{t('Monitor')}</p>
-            {navigation.map(navButton)}
+            {navButton(overview)}
+            {navigationGroups.map(group => (
+              <div key={group.en} className="rail-nav-group" role="group" aria-labelledby={'rail-' + group.links[0].action}>
+                <p className="rail-label" id={'rail-' + group.links[0].action}>{language === 'lt' ? group.lt : group.en}</p>
+                {group.links.map(navButton)}
+              </div>
+            ))}
             <p className="rail-label rail-label-second">{t('Manage')}</p>
             {management.map(navButton)}
             {user.isPlatformAdmin ? navButton({ route: '/admin', action: 'admin', label: 'Admin', icon: 'fa-user-shield' }) : null}

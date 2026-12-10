@@ -82,7 +82,12 @@
   text-transform: uppercase;
 }
 
-.designer-app .rail-label-second { margin-top: 25px; }
+.designer-app .rail-nav-group,
+.designer-app .rail-label-second { margin-top: 14px; }
+.designer-app .rail-nav-group .rail-label { margin-bottom: 4px; }
+@media (min-width: 1280px) {
+  .designer-app .dashboard-sidebar.rail .rail-nav .rail-link { min-height: 36px; margin-block: 0; }
+}
 
 .designer-app .dashboard-sidebar.rail .rail-link {
   position: relative;

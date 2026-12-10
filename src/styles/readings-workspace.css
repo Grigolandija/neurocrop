@@ -299,3 +299,5 @@
 @media (prefers-reduced-motion: reduce) {
   .nc-readings-workspace *, .nc-readings-workspace *::before, .nc-readings-workspace *::after { animation-duration: .01ms !important; animation-iteration-count: 1 !important; scroll-behavior: auto !important; }
 }
+
+.nc-column-menu .nc-sort { display: grid; gap: .35rem; margin-block: .75rem; }

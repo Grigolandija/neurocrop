@@ -4,6 +4,7 @@ import { rectangle, siteDimensions } from '../living-greenhouse/siteDemoModel'
 import { cameraMatrix, planToScene, project, type Vec3 } from '../living-greenhouse/sceneMath'
 import { farmOverviewCamera } from './farmOverviewCamera'
 import { wholeFarmSceneMesh } from './farmSceneGeometry'
+import { centerMeshProjection } from '../living-greenhouse/sceneFraming'
 
 describe('initial whole-farm framing', () => {
   const document = { ...emptyFarmPlan(), areas: [
@@ -50,6 +51,31 @@ describe('initial whole-farm framing', () => {
     expect(Math.min(...xs)).toBeGreaterThan(0); expect(Math.max(...xs)).toBeLessThan(viewport.width)
     expect(Math.min(...ys)).toBeGreaterThan(0); expect(Math.max(...ys)).toBeLessThan(viewport.height)
   })
+  it.each([.65, 1, 3])('keeps the rotated silhouette centred at zoom %s', zoom => {
+    const { vertices } = wholeFarmSceneMesh(document)
+    const viewport = { width: 1400, height: 700 }
+    const camera = farmOverviewCamera(farmPlanScene(document), viewport, vertices)!
+    const target = camera.target!, distance = camera.extent! * 1.8 * zoom
+    const eye: Vec3 = [target[0] + distance * .8, target[1] + distance * .6, target[2]]
+    const matrix = cameraMatrix(eye, target, 2)
+    const bounds = () => {
+      let left = Infinity, right = -Infinity, top = Infinity, bottom = -Infinity
+      for (let i = 0; i < vertices.length; i += 6) {
+        const p = project([vertices[i], vertices[i + 1], vertices[i + 2]], matrix, viewport.width, viewport.height)
+        left = Math.min(left, p.x); right = Math.max(right, p.x)
+        top = Math.min(top, p.y); bottom = Math.max(bottom, p.y)
+      }
+      return { left, right, top, bottom }
+    }
+    const before = bounds()
+    centerMeshProjection(matrix, vertices)
+    const after = bounds()
+    expect(after.left + after.right).toBeCloseTo(viewport.width, 2)
+    expect(after.top + after.bottom).toBeCloseTo(viewport.height, 2)
+    expect(after.right - after.left).toBeCloseTo(before.right - before.left, 2)
+    expect(after.bottom - after.top).toBeCloseTo(before.bottom - before.top, 2)
+  })
+
   it('does not zoom out to include unused farm storage bounds', () => {
     const viewport = { width: 1600, height: 560 }
     const first = farmOverviewCamera(farmPlanScene(document), viewport)!

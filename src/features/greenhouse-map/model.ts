@@ -65,6 +65,7 @@ export type SensorNodeMetadata = {
 
 export type EquipmentPlacement={mount:'floor'|'wall'|'ceiling';heightM:number;offsetM:number}
 export type ObjectMetadata = {
+  plannedSensorPosition?: boolean
   status?: string
   notes?: string
   color?: string

@@ -1,10 +1,11 @@
 import { installEChartsEngine } from '../../vendor/echartsEngine'
-import { numericTrendValue } from './trendData'
+import { numericTrendValue, type MeasuredPoint } from './trendData'
 
 export type TrendRangeKey = '24h' | '7d' | '14d' | '30d'
 
 export type TrendPoint = {
   observedAt: string
+  rawMaximum?: MeasuredPoint
   receivedAt?: string
   value: number
 }
@@ -33,6 +34,7 @@ export type TrendChartInput = {
   metric: TrendMetric
   series: TrendSeries[]
   target: [number, number] | null
+  stepMinutes?: number
   rangeKey: TrendRangeKey
   dayNightSchedule?: TrendDayNightSchedule
 }
@@ -231,21 +233,41 @@ export function getTrendAxisDomain(values: number[], metric: TrendMetric, target
   return [minimum, maximum] as const
 }
 
+export function aggregationLabel(minutes: number, metricKey: string) {
+  const lt = getInterfaceLanguage() === 'lt'
+  const duration = minutes % 60 === 0
+    ? `${minutes / 60} ${lt ? 'val.' : 'h'}` : `${minutes} ${lt ? 'min.' : 'min'}`
+  if (metricKey === 'lux') return `${duration} ${lt ? 'maksimumas' : 'peak'}`
+  return `${duration} ${lt ? 'vidurkis' : 'average'}`
+}
+
+export function maximumMarker(peak: MeasuredPoint | undefined, metric: TrendMetric, color: string, rightHalf: boolean) {
+  if (!peak) return undefined
+  const label = `MAX ${format(peak.value, metric)}`
+  return {
+    symbol: 'diamond', symbolSize: 12, itemStyle: { color },
+    label: { position: 'top', align: rightHalf ? 'right' : 'left', formatter: label, color, fontWeight: 600 },
+    data: [{ name: label, value: peak.value, coord: [Date.parse(peak.observedAt), peak.value],
+      label: { formatter: label },
+      tooltip: { formatter: () => `${label} · ${new Date(peak.observedAt).toLocaleString(locale())}` },
+    }],
+  }
+}
+
 export function buildTrendChartOption(input: TrendChartInput) {
   const prepared = input.series
-    .map((series) => ({ ...series, normalized: normalizedPoints(series.points) }))
-    .filter((series) => series.normalized.filter((point) => Number.isFinite(point.value)).length > 1)
+    .map((series) => ({ ...series, normalized: normalizedPoints(series.points), peak: series.points.find(point => point.rawMaximum)?.rawMaximum }))
+    .filter((series) => series.normalized.some((point) => Number.isFinite(point.value)))
   if (!prepared.length) return null
 
   const { metric, target, rangeKey } = input
-  // Every visual point must stay on its measured value. ECharts may round the
-  // joins between points, but the line, tooltip and extrema all share the same
-  // Y value at each timestamp.
+  // The line retains the bucket values. A measured maximum can sit above it.
   const displayed = prepared.map((series) => series.normalized.map((point) => point.value))
   const colors = prepared.map((series, index) => seriesColor(series, metric, index, prepared.length))
-  const allValues = displayed.flat()
+  const peaks = prepared.flatMap(series => series.peak ? [series.peak] : [])
+  const allValues = displayed.flat().concat(peaks.map(peak => peak.value))
   const allTimestamps = prepared.flatMap((series) => series.normalized.map((point) => point.timestamp))
-  const timestampExtent = finiteExtent(allTimestamps)
+  const timestampExtent = finiteExtent([...allTimestamps, ...peaks.map(peak => Date.parse(peak.observedAt))])
   const nightAreas = input.dayNightSchedule && timestampExtent
     ? nightMarkAreaData(buildNightIntervals(
         timestampExtent[0],
@@ -274,7 +296,7 @@ export function buildTrendChartOption(input: TrendChartInput) {
   return {
     animation: false,
     color: colors,
-    textStyle: { fontFamily: 'IBM Plex Sans, sans-serif', color: '#202522' },
+    textStyle: { fontFamily: 'Inter, sans-serif', color: '#202522' },
     aria: {
       enabled: true,
       label: { description: `${translate(metric.label)}, ${rangeKey} ${translate('trend')}` },
@@ -299,7 +321,7 @@ export function buildTrendChartOption(input: TrendChartInput) {
       borderColor: 'rgba(255, 255, 255, .22)',
       borderWidth: 1,
       padding: [10, 12],
-      textStyle: { color: '#fff', fontFamily: 'IBM Plex Sans, sans-serif', fontSize: 12 },
+      textStyle: { color: '#fff', fontFamily: 'Inter, sans-serif', fontSize: 12 },
       axisPointer: {
         type: 'cross',
         lineStyle: { color: 'rgba(32, 37, 34, .38)', width: 1 },
@@ -326,7 +348,8 @@ export function buildTrendChartOption(input: TrendChartInput) {
     xAxis: {
       type: 'time',
       boundaryGap: false,
-      name: `${translate('Time')} (${rangeKey})`,
+      max: timestampExtent && timestampExtent[1] > timestampExtent[0] ? timestampExtent[1] : undefined,
+      name: `${translate('Time')} (${rangeKey}) · ${aggregationLabel(input.stepMinutes ?? ({ '24h': 10, '7d': 60, '14d': 60, '30d': 240 })[rangeKey], metric.key)}`,
       nameLocation: 'middle',
       nameGap: 34,
       axisLine: { show: true, lineStyle: { color: 'rgba(32, 37, 34, .30)', width: 1.2 } },
@@ -367,15 +390,21 @@ export function buildTrendChartOption(input: TrendChartInput) {
     series: prepared.map((item, index) => {
       const rawValues = item.normalized.map((point) => point.value)
       const values = displayed[index]
-      const [minimum, maximum] = finiteExtent(values) || [0, 0]
-      const minimumPoint = item.normalized[values.indexOf(minimum)]
-      const maximumPoint = item.normalized[values.indexOf(maximum)]
+      const rightHalf = Boolean(item.peak && timestampExtent && Date.parse(item.peak.observedAt) >= (timestampExtent[0] + timestampExtent[1]) / 2)
       const color = colors[index]
       const firstSeries = index === 0
+      const maximum = maximumMarker(item.peak, metric, color, rightHalf)
+      const extent = finiteExtent(values)
+      const minIndex = extent ? values.indexOf(extent[0]) : -1
+      const minimum = prepared.length === 1 && extent && extent[0] !== extent[1] && minIndex >= 0
+        ? [{ name: translate('Minimum'), coord: [item.normalized[minIndex].timestamp, extent[0]], symbol: 'circle', symbolSize: 8,
+          label: { formatter: `MIN · ${valueLabel(extent[0])}`, position: 'bottom' },
+        }] : []
+      const markers = [...(maximum?.data || []), ...minimum]
       return {
         name: item.name,
         type: 'line',
-        showSymbol: false,
+        showSymbol: values.filter(Number.isFinite).length === 1,
         symbol: 'circle',
         symbolSize: 7,
         smooth: false,
@@ -431,24 +460,7 @@ export function buildTrendChartOption(input: TrendChartInput) {
               : null,
           ].filter(Boolean),
         } : undefined,
-        markPoint: prepared.length === 1 ? {
-          silent: true,
-          symbol: 'circle',
-          symbolSize: 9,
-          itemStyle: { color: '#fff', borderColor: color, borderWidth: 2 },
-          label: {
-            color,
-            fontSize: 11,
-            fontWeight: 600,
-            backgroundColor: 'rgba(255, 255, 255, .94)',
-            borderRadius: 7,
-            padding: [3, 6],
-          },
-          data: [
-            { name: translate('Minimum'), coord: [minimumPoint.timestamp, minimum], label: { formatter: `MIN ${valueLabel(minimum)}`, position: 'bottom' } },
-            { name: translate('Maximum'), coord: [maximumPoint.timestamp, maximum], label: { formatter: `MAX ${valueLabel(maximum)}`, position: 'top' } },
-          ],
-        } : undefined,
+        markPoint: markers.length ? { ...maximum, data: markers } : undefined,
       }
     }),
   }

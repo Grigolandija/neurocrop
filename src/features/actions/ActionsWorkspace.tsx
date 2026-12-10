@@ -1,5 +1,6 @@
 import { translateInterfaceText as tx } from '../../i18n'
 import { useEffect, useMemo, useRef, useState } from 'react'
+import { useSearchParams } from 'react-router'
 import { neurocropApi } from '../../services/api/neurocropApi'
 import '../../styles/actions-workspace.css'
 
@@ -87,11 +88,13 @@ function dueLabel(value: unknown) {
 }
 
 export default function ActionsWorkspace() {
+  const [params, setParams] = useSearchParams()
+  const linkedTask = params.get('task')
   const [today, setToday] = useState<JsonRecord[]>([])
   const [history, setHistory] = useState<JsonRecord[]>([])
   const [team, setTeam] = useState<JsonRecord[]>([])
   const [currentUser, setCurrentUser] = useState<JsonRecord | null>(null)
-  const [tab, setTab] = useState<Tab>('todo')
+  const [tab, setTab] = useState<Tab>(params.get('tab') === 'in_progress' ? 'in_progress' : 'todo')
   const [query, setQuery] = useState('')
   const [area, setArea] = useState('all')
   const [employee, setEmployee] = useState('all')
@@ -205,6 +208,7 @@ export default function ActionsWorkspace() {
     ...history.map((item) => String(item.createdByName || '')),
   ].filter(Boolean))].sort(), [history, team])
   const filtered = useMemo(() => source.filter((item) => {
+    if (linkedTask && String(item.actionId || item.action?.id || item.id) !== linkedTask) return false
     const workerName = item.assignment?.assignedToName || item.createdByName || ''
     const workerId = item.assignment?.assignedTo || item.createdBy || ''
     const haystack = [item.title, item.metricLabel, item.areaName, item.sectionName, workerName, item.note, item.executionDetails?.adjustment].join(' ').toLowerCase()
@@ -214,7 +218,7 @@ export default function ActionsWorkspace() {
       && (area === 'all' || item.areaName === area)
       && (employee === 'all' || (employee === 'mine' ? workerId === currentUser?.id : workerName === employee))
       && (!date || itemDate === date)
-  }), [area, currentUser?.id, date, employee, query, source])
+  }), [area, currentUser?.id, date, employee, query, source, linkedTask])
 
   async function start(item: JsonRecord) {
     const action = item.action || item
@@ -378,6 +382,7 @@ export default function ActionsWorkspace() {
         <span>{tx("See what needs attention, who performed each check, and whether conditions improved.")}</span>
       </div>
       <div className="nc-actions-head-controls">
+        {linkedTask && <button type="button" onClick={() => setParams({})}>{tx("All actions")}</button>}
         <button type="button" className="nc-actions-refresh" onClick={() => void load()}>
           <i className="fa-solid fa-rotate" /> {tx("Refresh")}
         </button>
@@ -442,8 +447,8 @@ export default function ActionsWorkspace() {
                 : <><strong>{resultText(item)}</strong><small>{item.executionDetails?.adjustment || item.note || ''}</small></>}</span>
               <span className="nc-actions-controls">
                 {workflowStatus === 'open' && ['owner', 'admin', 'grower'].includes(String(currentUser?.role || '')) && <button type="button" className="secondary" disabled={busyId === actionId} onClick={() => openAssignment(item)}>{assignment.assignedTo ?tx("Reassign") :tx("Assign")}</button>}
-                {workflowStatus === 'open' && <button type="button" disabled={busyId === actionId || !assignedToCurrentUser} title={!assignedToCurrentUser ? `Assigned to ${workerName}` : ''} onClick={() => void start(item)}>{tx("Start")}</button>}
-                {workflowStatus === 'in_progress' && <button type="button" disabled={busyId === actionId} onClick={() => openCompletion(item)}>{tx("Record work")}</button>}
+                {['owner','admin','grower','technician'].includes(String(currentUser?.role)) && workflowStatus === 'open' && <button type="button" disabled={busyId === actionId || !assignedToCurrentUser} title={!assignedToCurrentUser ? `Assigned to ${workerName}` : ''} onClick={() => void start(item)}>{tx("Start")}</button>}
+                {['owner','admin','grower','technician'].includes(String(currentUser?.role)) && workflowStatus === 'in_progress' && <button type="button" disabled={busyId === actionId} onClick={() => openCompletion(item)}>{tx("Record work")}</button>}
               </span>
             </article>
           })}

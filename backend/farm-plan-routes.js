@@ -42,7 +42,7 @@ export function registerFarmPlanRoutes(app,{database={pool,query}}={}){
       const layouts=await farmLayouts(database,organizationId,plan,row?.revision || 0);
       res.set('Cache-Control','private, no-store');
       res.json({draftScope:`${organizationId}:${req.user.id}`,plan:plan.version===2 ? {...plan,areas:plan.areas.filter(area=>Object.hasOwn(areaLinks,area.id))} : {...plan,zones:plan.zones.map(zone=>({...zone,areaId:Object.hasOwn(areaLinks,zone.id) ? areaLinks[zone.id] : undefined}))},revision:row?.revision || 0,updatedAt:row?.updated_at || null,
-        layouts,areas:publicAreas(areas.rows),permissions:{canEdit:['owner','admin','grower'].includes(req.user.role)},capabilities:{areaAuthoring:true}});
+        layouts,areas:publicAreas(areas.rows),permissions:{canEdit:['owner','admin','grower'].includes(req.user.role)},capabilities:{areaAuthoring:true,replaceDrawing:true}});
     }catch(error){next(error);}
   });
 
@@ -81,7 +81,8 @@ export function registerFarmPlanRoutes(app,{database={pool,query}}={}){
           if(!owned.rows[0]){await client.query('ROLLBACK');return res.status(400).json({error:{code:'AREA_NOT_AVAILABLE',message:'Area id is unavailable in this workspace'}});}
         }
       }
-      if(validation.createsAreas && previous?.version===2){
+      // A drawing import replaces the links below while preserving operational area records.
+      if(validation.createsAreas && previous?.version===2 && req.body.replaceDrawing!==true){
         const removed=previous.areas.filter(area=>!validation.areaIds.includes(area.id)).map(area=>area.id);
         if(removed.length){
           const blocked=await client.query(`SELECT a.id FROM areas a WHERE a.organization_id=$1 AND a.id=ANY($2::text[])

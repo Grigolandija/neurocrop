@@ -7,6 +7,7 @@ import { ModalPortal } from '../../components/ModalPortal'
 import { neurocropApi } from '../../services/api/neurocropApi'
 import { getMetricDefinition as getRegistryMetricDefinition } from '../../domain/metricRegistry'
 import { openTrend } from '../../state/dashboardStore'
+import { normalizeTrendPoints, type NormalizedTrendPoint } from '../trends/trendData'
 import { renderTrendChart } from '../trends/sharedTrendChart'
 import '../../styles/climate-map.css'
 import '../../styles/readings-workspace.css'
@@ -44,10 +45,7 @@ type SectionReading = {
   loadFailed: boolean
 }
 
-type HistoryPoint = {
-  observedAt: string
-  value: number
-}
+type HistoryPoint = NormalizedTrendPoint
 
 type PinnedHistoryState = {
   status: 'loading' | 'ready' | 'empty' | 'error' | 'unsupported'
@@ -659,12 +657,16 @@ function TrendPreviewChart({ points, target, metric, periodLabel }: { points: Hi
 
   useEffect(() => {
     const element = chartRef.current
-    if (!element || points.length < 2) return
+    if (!element || !points.length) return
     const chart = renderTrendChart(element, {
       metric: { ...metric, unit: readingUnit(metric.unit) },
-      series: [{ name: metric.label, points: points.map(point => ({ ...point, value: displayReading(point.value, readingUnit(metric.unit)) })) }],
+      series: [{ name: metric.label, points: points.map(point => ({
+        ...point, value: displayReading(point.value, readingUnit(metric.unit)),
+        rawMaximum: point.rawMaximum && { ...point.rawMaximum, value: displayReading(point.rawMaximum.value, readingUnit(metric.unit)) },
+      })) }],
       target: target ? [displayReading(target[0], readingUnit(metric.unit)), displayReading(target[1], readingUnit(metric.unit))] : null,
       rangeKey: periodLabel,
+      stepMinutes: trendRanges[periodLabel].stepMinutes,
     })
     if (!chart) return
 
@@ -694,6 +696,24 @@ export default function ReadingsWorkspace() {
   const [visibleKeys, setVisibleKeys] = useState<string[]>(storedVisibleKeys)
   const [hiddenKeys, setHiddenKeys] = useState<string[]>(storedHiddenKeys)
   const [columnsOpen, setColumnsOpen] = useState(false)
+  const settingsRef = useRef<HTMLDivElement>(null)
+  useEffect(() => {
+    if (!columnsOpen) return
+    const outside = (e: PointerEvent) => {
+      if (e.target instanceof Node && !settingsRef.current?.contains(e.target)) setColumnsOpen(false)
+    }
+    const escape = (e: KeyboardEvent) => {
+      if (e.key !== 'Escape') return
+      setColumnsOpen(false)
+      settingsRef.current?.querySelector('button')?.focus()
+    }
+    document.addEventListener('pointerdown', outside)
+    document.addEventListener('keydown', escape)
+    return () => {
+      document.removeEventListener('pointerdown', outside)
+      document.removeEventListener('keydown', escape)
+    }
+  }, [columnsOpen])
   const [pinned, setPinned] = useState<string[]>([])
   const [drawerId, setDrawerId] = useState<string | null>(null)
   const [expandedSectionId, setExpandedSectionId] = useState<string | null>(null)
@@ -908,14 +928,12 @@ export default function ReadingsWorkspace() {
       from: from.toISOString(),
       to: to.toISOString(),
       stepMinutes: range.stepMinutes,
+      includeMaximum: 'true',
     }).then((payload) => {
       if (cancelled) return
       const response = payload as JsonRecord
-      const points = asArray(response?.points).map((point) => ({
-        observedAt: String(point.observedAt || point.receivedAt || ''),
-        value: numeric(point.value) ?? NaN,
-      })).filter((point): point is HistoryPoint => Boolean(point.observedAt))
-      setTrendPreviewHistory({ status: points.length >= 2 ? 'ready' : 'empty', points })
+      const points = normalizeTrendPoints(asArray(response?.points))
+      setTrendPreviewHistory({ status: points.some(point => Number.isFinite(point.value)) ? 'ready' : 'empty', points })
     }).catch(() => {
       if (!cancelled) setTrendPreviewHistory({ status: 'error', points: [] })
     })
@@ -927,7 +945,7 @@ export default function ReadingsWorkspace() {
   const visibleSections = useMemo(() => sections.filter((section) => {
     if (areaFilter !== 'all' && section.areaId !== areaFilter) return false
     if (!attentionOnly) return true
-    return visibleMetrics.some((metric) => ['watch', 'critical'].includes(getTone(section, metric, profiles.get(section.profileId))) || getQuality(section, metric) !== 'live')
+    return visibleMetrics.some((metric) => ['watch', 'critical'].includes(getTone(section, metric, profiles.get(section.profileId))))
   }).sort((left, right) => {
     if (sortBy === 'freshest') return (getAgeSeconds(left) ?? Infinity) - (getAgeSeconds(right) ?? Infinity)
     if (sortBy === 'oldest') return (getAgeSeconds(right) ?? Infinity) - (getAgeSeconds(left) ?? Infinity)
@@ -1043,13 +1061,13 @@ export default function ReadingsWorkspace() {
             return <button type="button" role="tab" aria-selected={active} className={active ? 'active' : ''} onClick={() => setAreaFilter(id)} key={id}>{name}<b aria-label={`${sectionCount} sections`}>{sectionCount}</b></button>
           })}
         </div>
-        <div className="nc-readings-control-actions"><button type="button" className={attentionOnly ? 'active' : ''} onClick={() => setAttentionOnly(!attentionOnly)}><i className="fa-solid fa-filter" />{tx("Needs attention")}</button><label className="nc-sort"><span>{tx("Sort")}</span><select value={sortBy} onChange={(event) => setSortBy(event.target.value)}><option value="severity">{tx("Most outside target")}</option><option value="freshest">{tx("Freshest data")}</option><option value="oldest">{tx("Oldest data")}</option><option value="area">{tx("Area")}</option><option value="section">{tx("Area / group")}</option></select></label></div>
+        <div className="nc-readings-control-actions"><button type="button" className={attentionOnly ? 'active' : ''} onClick={() => setAttentionOnly(!attentionOnly)}><i className="fa-solid fa-filter" />{tx("Only deviations")}</button></div>
       </div>
       <>
         <div className="nc-readings-viewbar"><div className="nc-reading-presets">{presets.map((preset) => {
           const availableCount = preset.keys.filter((key) => availableMetricKeySet.has(key)).length
           return <button type="button" className={activePreset === preset.key ? 'active' : ''} onClick={() => selectPreset(preset)} disabled={!availableCount} key={preset.key}><i className={`fa-solid ${preset.icon}`} />{preset.label}<b>{availableCount}</b></button>
-        })}</div><div className="nc-column-control"><button type="button" className={columnsOpen ? 'active' : ''} onClick={() => setColumnsOpen(!columnsOpen)}><i className="fa-solid fa-table-columns" />{tx("Columns")} <b>{visibleMetrics.length}/{availableMetricKeys.length}</b></button>{columnsOpen ? <div className="nc-column-menu"><header><strong>{tx("Visible parameters")}</strong><button onClick={() => setColumnsOpen(false)} aria-label={tx("Close")}><i className="fa-solid fa-xmark" /></button></header>{(['climate', 'root', 'lighting', 'system'] as const).map((group) => <fieldset key={group}><legend>{group === 'root' ?tx("Root zone") : group}</legend>{metrics.filter((metric) => metric.group === group).map((metric) => {
+        })}</div><div ref={settingsRef} className="nc-column-control"><button type="button" className={columnsOpen ? 'active' : ''} aria-expanded={columnsOpen} onClick={() => setColumnsOpen(!columnsOpen)}><i className="fa-solid fa-table-columns" />{tx("Table settings")}</button>{columnsOpen ? <div className="nc-column-menu"><header><strong>{tx("Table settings")}</strong><button onClick={() => setColumnsOpen(false)} aria-label={tx("Close")}><i className="fa-solid fa-xmark" /></button></header><label className="nc-sort"><span>{tx("Sort")}</span><select value={sortBy} onChange={(event) => setSortBy(event.target.value)}><option value="severity">{tx("Most outside target")}</option><option value="freshest">{tx("Freshest data")}</option><option value="oldest">{tx("Oldest data")}</option><option value="area">{tx("Area")}</option><option value="section">{tx("Area / group")}</option></select></label><strong>{tx("Visible parameters")}</strong>{(['climate', 'root', 'lighting', 'system'] as const).map((group) => <fieldset key={group}><legend>{group === 'root' ?tx("Root zone") : group}</legend>{metrics.filter((metric) => metric.group === group).map((metric) => {
           const available = availableMetricKeySet.has(metric.key)
           return <label className={available ? '' : 'unavailable'} aria-disabled={!available} title={available ? undefined :tx("No sensors for this parameter in the selected Area")} key={metric.key}><input type="checkbox" checked={available && effectiveVisibleKeys.includes(metric.key)} disabled={!available} onChange={() => toggleMetric(metric.key)} /><i className={`fa-solid ${metric.icon}`} /><span>{metric.label}</span><small>{available ? readingUnit(metric.unit) :tx("Unavailable")}</small></label>
         })}</fieldset>)}</div> : null}</div></div>
@@ -1094,7 +1112,7 @@ export default function ReadingsWorkspace() {
 
     {summarySection ? <section className="nc-section-summary"><header className="nc-section-summary-head"><div><p className="nc-overline">{tx("Area / group details")}</p><h2>{summarySection.name}</h2><span>{summarySection.areaName} · {summarySection.profileName} · {formatAge(summarySection)}</span></div><label><span>{tx("Select Area or group")}</span><select value={summarySection.id} onChange={(event) => setSummarySectionId(event.target.value)}>{visibleSections.map((section) => <option value={section.id} key={section.id}>{section.areaName} · {section.name}</option>)}</select></label></header><SectionParameterSummary section={summarySection} profile={profiles.get(summarySection.profileId)} onOpenTrend={(metric) => openTrendPreview(summarySection, metric)} /></section> : null}
 
-    {trendPreviewSection && trendPreviewMetric ? <ModalPortal><div className="nc-readings-drawer-backdrop nc-trend-modal-backdrop" role="presentation" onMouseDown={(event) => { if (event.currentTarget === event.target) setTrendPreview(null) }}><aside className="nc-readings-drawer nc-trend-preview" role="dialog" aria-modal="true" aria-label={`${trendPreviewSection.name} ${trendPreviewMetric.label} trend`}><header><div><p className="nc-overline">{tx("Measurement trend")}</p><h2>{trendPreviewMetric.label}</h2><span>{trendPreviewSection.areaName} · {trendPreviewSection.name}</span></div><button type="button" onClick={() => setTrendPreview(null)} aria-label={tx("Close")}><i className="fa-solid fa-xmark" /></button></header><div className="nc-trend-preview-body"><div className="nc-trend-current" data-tone={getTone(trendPreviewSection, trendPreviewMetric, profiles.get(trendPreviewSection.profileId))}><span><small>{tx("Current reading")}</small><strong>{formatValue(getValue(trendPreviewSection, trendPreviewMetric), trendPreviewMetric)} <em>{readingUnit(trendPreviewMetric.unit)}</em></strong></span><span><small>{tx("Crop target")}</small><strong>{getRange(profiles.get(trendPreviewSection.profileId), trendPreviewMetric)?.map((bound) => formatValue(bound, trendPreviewMetric)).join('–') ||tx("Not set")} <em>{getRange(profiles.get(trendPreviewSection.profileId), trendPreviewMetric) ? readingUnit(trendPreviewMetric.unit) : ''}</em></strong></span></div><div className="nc-trend-range" role="group" aria-label={tx("Trend period")}>{(Object.keys(trendRanges) as TrendRangeKey[]).map((range) => <button type="button" className={trendRange === range ? 'active' : ''} onClick={() => { setTrendPreviewHistory({ status: 'loading', points: [] }); setTrendRange(range) }} key={range}>{range}</button>)}</div>{trendPreviewHistory.status === 'ready' ? <TrendPreviewChart points={trendPreviewHistory.points} target={getRange(profiles.get(trendPreviewSection.profileId), trendPreviewMetric)} metric={trendPreviewMetric} periodLabel={trendRange} /> : <div className="nc-trend-preview-state" data-state={trendPreviewHistory.status}>{trendPreviewHistory.status === 'loading' ?tx("Loading measurement history…") : trendPreviewHistory.status === 'error' ?tx("History could not be loaded") :tx("Not enough measurements for this period")}</div>}<p className="nc-trend-preview-note"><i className="fa-solid fa-circle-info" /> {tx("Chart values are aggregated from this Section's sensor history. Drag or scroll the chart to inspect dense periods.")}</p></div><footer><button type="button" onClick={() => { setTrendPreviewHistory({ status: 'loading', points: [] }); setRefreshToken((value) => value + 1) }}><i className="fa-solid fa-rotate" />{tx("Refresh")}</button><button type="button" className="primary" onClick={() => { setTrendPreview(null); openMetricTrend(trendPreviewSection, trendPreviewMetric) }}>{tx("Open full Trends")} <i className="fa-solid fa-arrow-right" /></button></footer></aside></div></ModalPortal> : null}
+    {trendPreviewSection && trendPreviewMetric ? <ModalPortal><div className="nc-readings-drawer-backdrop nc-trend-modal-backdrop" role="presentation" onMouseDown={(event) => { if (event.currentTarget === event.target) setTrendPreview(null) }}><aside className="nc-readings-drawer nc-trend-preview" role="dialog" aria-modal="true" aria-label={`${trendPreviewSection.name} ${trendPreviewMetric.label} trend`}><header><div><p className="nc-overline">{tx("Measurement trend")}</p><h2>{trendPreviewMetric.label}</h2><span>{trendPreviewSection.areaName} · {trendPreviewSection.name}</span></div><button type="button" onClick={() => setTrendPreview(null)} aria-label={tx("Close")}><i className="fa-solid fa-xmark" /></button></header><div className="nc-trend-preview-body"><div className="nc-trend-current" data-tone={getTone(trendPreviewSection, trendPreviewMetric, profiles.get(trendPreviewSection.profileId))}><span><small>{tx("Current reading")}</small><strong>{formatValue(getValue(trendPreviewSection, trendPreviewMetric), trendPreviewMetric)} <em>{readingUnit(trendPreviewMetric.unit)}</em></strong></span><span><small>{tx("Crop target")}</small><strong>{getRange(profiles.get(trendPreviewSection.profileId), trendPreviewMetric)?.map((bound) => formatValue(bound, trendPreviewMetric)).join('–') ||tx("Not set")} <em>{getRange(profiles.get(trendPreviewSection.profileId), trendPreviewMetric) ? readingUnit(trendPreviewMetric.unit) : ''}</em></strong></span></div><div className="nc-trend-range" role="group" aria-label={tx("Trend period")}>{(Object.keys(trendRanges) as TrendRangeKey[]).map((range) => <button type="button" className={trendRange === range ? 'active' : ''} onClick={() => { setTrendPreviewHistory({ status: 'loading', points: [] }); setTrendRange(range) }} key={range}>{range}</button>)}</div>{trendPreviewHistory.status === 'ready' ? <TrendPreviewChart points={trendPreviewHistory.points} target={getRange(profiles.get(trendPreviewSection.profileId), trendPreviewMetric)} metric={trendPreviewMetric} periodLabel={trendRange} /> : <div className="nc-trend-preview-state" data-state={trendPreviewHistory.status}>{trendPreviewHistory.status === 'loading' ?tx("Loading measurement history…") : trendPreviewHistory.status === 'error' ?tx("History could not be loaded") :tx("Not enough measurements for this period")}</div>}<p className="nc-trend-preview-note"><i className="fa-solid fa-circle-info" /> {tx("MAX marks the highest individual reading in the selected period.")}</p></div><footer><button type="button" onClick={() => { setTrendPreviewHistory({ status: 'loading', points: [] }); setRefreshToken((value) => value + 1) }}><i className="fa-solid fa-rotate" />{tx("Refresh")}</button><button type="button" className="primary" onClick={() => { setTrendPreview(null); openMetricTrend(trendPreviewSection, trendPreviewMetric) }}>{tx("Open full Trends")} <i className="fa-solid fa-arrow-right" /></button></footer></aside></div></ModalPortal> : null}
 
     {selectedSection ? <ModalPortal><div className="nc-readings-drawer-backdrop" role="presentation" onMouseDown={(event) => { if (event.currentTarget === event.target) setDrawerId(null) }}><aside className="nc-readings-drawer" role="dialog" aria-modal="true" aria-label={`${selectedSection.name} readings`}><header><div><p className="nc-overline">{tx("Area / group details")}</p><h2>{selectedSection.name}</h2><span>{selectedSection.areaName} · {selectedSection.profileName}</span></div><button onClick={() => setDrawerId(null)} aria-label={tx("Close")}><i className="fa-solid fa-xmark" /></button></header><div className="nc-drawer-summary"><i className="fa-solid fa-tower-broadcast" /><span><strong>{formatAge(selectedSection)}</strong><small>{selectedSection.nodes.length} {tx("configured nodes")}</small></span></div><div className="nc-drawer-metrics">{metrics.map((metric) => <div className="nc-drawer-metric" data-tone={getTone(selectedSection, metric, profiles.get(selectedSection.profileId))} key={metric.key}><span><i className={`fa-solid ${metric.icon}`} /><span><strong>{metric.label}</strong><small>{qualityLabels[getQuality(selectedSection, metric)]}</small></span></span><span><strong>{formatValue(getValue(selectedSection, metric), metric)} {getValue(selectedSection, metric) === null ? '' : readingUnit(metric.unit)}</strong><small>{getRange(profiles.get(selectedSection.profileId), metric)?.map((bound) => formatValue(bound, metric)).join('–') ||tx("No target")} {readingUnit(metric.unit)}</small></span></div>)}</div><footer><button onClick={() => togglePin(selectedSection.id)} disabled={!pinned.includes(selectedSection.id) && pinned.length >= 3}><i className="fa-solid fa-thumbtack" />{pinned.includes(selectedSection.id) ?tx("Unpin section") :tx("Pin comparison")}</button><button className="primary" onClick={() => { navigate('/sections'); setDrawerId(null) }}>{tx("Area settings")}</button></footer></aside></div></ModalPortal> : null}
   </main>

@@ -1,33 +1,78 @@
 import { useEffect, useMemo, useRef, useState, type PointerEvent as ReactPointerEvent } from 'react'
 import { useInterfaceLanguage } from '../../i18n'
+import type { FloorHeatmap } from '../greenhouse-map/components/GreenhouseCanvas'
 import { pointInPolygon } from '../greenhouse-map/heatmap/rasterInterpolation'
-import { createLivingScene, type LivingScene } from '../living-greenhouse/gpuScene'
+import { createLivingScene, sceneZoomLimits, type LivingScene } from '../living-greenhouse/gpuScene'
 import { planToScene, project } from '../living-greenhouse/sceneMath'
 import type { FarmAreaComparison } from './farmMonitoringData'
 import { siteVolume } from '../living-greenhouse/siteDemoGeometry'
-import { pickSitePoint, siteDimensions } from '../living-greenhouse/siteDemoModel'
+import { pickSitePoint, siteDimensions, zoneBounds } from '../living-greenhouse/siteDemoModel'
 import { farmPlanScene, type FarmPlanDocument, type FarmArea } from './farmPlanData'
-import { farmSceneEmphasis,highlightFarmArea,isolateFarmArea,wholeFarmSceneMesh } from './farmSceneGeometry'
+import { farmSceneEmphasis,highlightFarmArea,isolateFarmArea,textureFarmFloor,textureFarmFloors,wholeFarmSceneMesh } from './farmSceneGeometry'
 import type { FarmMaps } from './farmLayoutData'
 import { focusFarmSceneArea as focusArea,farmViewKey,rememberFarmScene,restoreFarmScene,type FarmSceneMemory } from './farmViewMemory'
+import type { FarmHeatmap } from './farmHeatmap'
 import { farmOverviewCamera } from './farmOverviewCamera'
+import { FloorSensorMarkers } from './FloorSensorMarkers'
 import './farm-plan.css'
 const EMPTY_MAPS:FarmMaps={}
 
-export default function FarmPlanScene({plan:source,areas,onAreaSelect,selectedAreaId,isolatedAreaId,maps=EMPTY_MAPS,cameraMemory,comparison,monitoringActive=true}:{cameraMemory?:FarmSceneMemory;maps?:FarmMaps;plan:FarmPlanDocument;areas:FarmArea[];onAreaSelect?:(areaId:string)=>void;selectedAreaId?:string|null;isolatedAreaId?:string|null;comparison?:Record<string,FarmAreaComparison>;monitoringActive?:boolean}){
+type ScreenPoint = { x: number; y: number }
+
+function chooseLabelX(anchor: ScreenPoint, halfWidth: number, labelWidth: number, labelHeight: number, sensors: ScreenPoint[]) {
+  const left = anchor.x - halfWidth + labelWidth / 2
+  const right = anchor.x + halfWidth - labelWidth / 2
+  const nearby = sensors.filter(sensor => Math.abs(sensor.y - anchor.y) < labelHeight / 2 + 12)
+  const clearance = labelWidth / 2 + 12
+  const candidates = [anchor.x, ...nearby.flatMap(p => [p.x - clearance, p.x + clearance])]
+  return candidates.filter(x => left <= x && x <= right && nearby.every(p => Math.abs(p.x - x) >= clearance - .01))
+    .sort((a, b) => Math.abs(a - anchor.x) - Math.abs(b - anchor.x))[0]
+}
+
+function projectFloorSensors(elements: Map<string, HTMLDivElement>, matrix: Float32Array, width: number, height: number, dimensions: { widthM: number; lengthM: number }) {
+  const byArea = new Map<string, ScreenPoint[]>()
+  for (const el of elements.values()) {
+    const point = project(planToScene(Number(el.dataset.x), Number(el.dataset.y), .015, dimensions), matrix, width, height)
+    const onScreen = point.visible && point.x >= 0 && point.x <= width && point.y >= 0 && point.y <= height
+    el.style.visibility = onScreen ? 'visible' : 'hidden'
+    el.style.setProperty('--sensor-x', `${point.x}px`)
+    el.style.setProperty('--sensor-y', `${point.y}px`)
+    el.dataset.above = String(point.y > height / 2)
+    if (onScreen && el.dataset.areaId) {
+      const points = byArea.get(el.dataset.areaId)
+      if (points) points.push(point)
+      else byArea.set(el.dataset.areaId, [point])
+    }
+  }
+  return byArea
+}
+
+export default function FarmPlanScene({plan:source,areas,onAreaSelect,selectedAreaId,isolatedAreaId,floorMode=false,floorHeatmap,farmHeatmap,maps=EMPTY_MAPS,cameraMemory,comparison,monitoringActive=true}: {farmHeatmap?:FarmHeatmap|null;floorMode?:boolean;floorHeatmap?:FloorHeatmap|null;cameraMemory?:FarmSceneMemory;maps?:FarmMaps;plan:FarmPlanDocument;areas:FarmArea[];onAreaSelect?:(areaId:string)=>void;selectedAreaId?:string|null;isolatedAreaId?:string|null;comparison?:Record<string,FarmAreaComparison>;monitoringActive?:boolean}){
   // Scope only the rendered document; retain original coordinates and all persisted layouts.
   const document=useMemo(()=>isolatedAreaId ? {...source,areas:source.areas.filter(a=>a.id===isolatedAreaId)} : source,[source,isolatedAreaId])
   const plan=useMemo(()=>farmPlanScene(document),[document])
   const {language}=useInterfaceLanguage(),lt=language==='lt'
+  const [zoomPercent, setZoomPercent] = useState(100)
   const [hovered,setHovered]=useState<string|null>(null)
   const [ready,setReady]=useState(false),[failed,setFailed]=useState(false)
   const hoverAreaId=!isolatedAreaId && onAreaSelect && document.areas.some(a=>a.id===hovered) ? hovered : null
   const farmMesh=useMemo(()=>wholeFarmSceneMesh(source,maps),[source,maps])
-  const mesh=useMemo(()=>isolatedAreaId ? isolateFarmArea(farmMesh,isolatedAreaId) : farmMesh,[farmMesh,isolatedAreaId])
+  const mesh=useMemo(()=>{
+    if (!isolatedAreaId) {
+      if (!floorMode) return farmMesh
+      const surface = isolateFarmArea(farmMesh, null, true)
+      return farmHeatmap ? textureFarmFloors(surface, id => farmHeatmap.areas.get(id)?.region) : surface
+    }
+    const room = isolateFarmArea(farmMesh, isolatedAreaId, floorMode)
+    const area = document.areas[0]
+    if (!floorMode || !floorHeatmap || !area) return room
+    const bounds = zoneBounds(area)
+    return textureFarmFloor(room, planToScene(bounds.minX,bounds.minY,0,source.dimensions),floorHeatmap.widthM,floorHeatmap.lengthM)
+  },[farmMesh,isolatedAreaId,floorMode,farmHeatmap,floorHeatmap,document.areas,source.dimensions])
   const emphasis=farmSceneEmphasis(hoverAreaId,!!comparison,selectedAreaId)
-  const geometry=useMemo(()=>highlightFarmArea(mesh,emphasis.areaId,!!comparison),[mesh,emphasis.areaId,comparison])
+  const geometry=useMemo(()=>highlightFarmArea(mesh,farmHeatmap ? null : emphasis.areaId,!!comparison),[mesh,emphasis.areaId,comparison,farmHeatmap])
   const climateField=useMemo(()=>siteVolume(null,'temperature',plan),[plan])
-  const field=useMemo(()=>({...climateField,surfaces:geometry.surfaces,surfaceOpacity:emphasis.opacity}),[climateField,geometry,emphasis.opacity])
+  const field=useMemo(()=>({...climateField,floorRaster:floorMode ? farmHeatmap?.image ?? floorHeatmap?.image : undefined,surfaces:geometry.surfaces,surfaceOpacity:emphasis.opacity}),[climateField,geometry,emphasis.opacity,floorMode,floorHeatmap,farmHeatmap])
   const dimensions=useMemo(()=>siteDimensions(plan),[plan])
   const host=useRef<HTMLDivElement>(null),scene=useRef<LivingScene|null>(null)
   const [ownMemory]=useState<FarmSceneMemory>(()=>new Map()),memory=cameraMemory || ownMemory
@@ -36,6 +81,7 @@ export default function FarmPlanScene({plan:source,areas,onAreaSelect,selectedAr
   const latest=useRef({plan,mesh,geometry,field,cameraAreaId,viewKey,comparing:!!comparison})
   const autoFrame=useRef(true)
   const projection=useRef<{matrix:Float32Array;width:number;height:number}|null>(null)
+  const sensorElements = useRef(new Map<string, HTMLDivElement>())
   const polygons=useRef(new Map<string,SVGPolygonElement>()),labels=useRef(new Map<string,HTMLButtonElement>())
   const down=useRef<{x:number;y:number;id:number;moved:boolean}|null>(null)
   useEffect(()=>{
@@ -59,13 +105,33 @@ export default function FarmPlanScene({plan:source,areas,onAreaSelect,selectedAr
     }
     const observer=new ResizeObserver(frame)
     observer.observe(element)
-    createLivingScene(host.current,(matrix,width,height)=>{
+    createLivingScene(host.current,(matrix,width,height,zoom)=>{
+      setZoomPercent(Math.round(100 / zoom))
       projection.current={matrix,width,height}
       const current=latest.current.plan,d=siteDimensions(current)
+      const sensorPositions = projectFloorSensors(sensorElements.current, matrix, width, height, d)
       for(const zone of current.zones){
-        polygons.current.get(zone.id)?.setAttribute('points',zone.polygon.map(p=>{const v=project(planToScene(p.xM,p.yM,.07,d),matrix,width,height);return `${v.x},${v.y}`}).join(' '))
+        const outline = zone.polygon.map(p => project(planToScene(p.xM, p.yM, .07, d), matrix, width, height))
+        polygons.current.get(zone.id)?.setAttribute('points', outline.map(p => `${p.x},${p.y}`).join(' '))
         const button=labels.current.get(zone.id)
         if(button){
+          if (button.hasAttribute('data-heatmap-area')) {
+            const anchor = project(planToScene(zone.label.xM, zone.label.yM, .07, d), matrix, width, height)
+            // Fit the label inside the local cross-section, including narrow or concave rooms.
+            let halfWidth = Infinity
+            outline.forEach((start, index) => {
+              const end = outline[(index + 1) % outline.length]
+              if ((start.y > anchor.y) === (end.y > anchor.y)) return
+              const edgeX = start.x + (anchor.y - start.y) * (end.x - start.x) / (end.y - start.y)
+              halfWidth = Math.min(halfWidth, Math.abs(edgeX - anchor.x))
+            })
+            button.style.maxWidth = Math.min(160, Math.max(12, 2 * halfWidth - 4)) + 'px'
+            const x = chooseLabelX(anchor, halfWidth - 2, button.offsetWidth, button.offsetHeight, sensorPositions.get(zone.id) || []) ?? anchor.x
+            button.style.transform = `translate(${x}px,${anchor.y}px) translate(-50%,-50%)`
+            button.style.visibility = anchor.visible ? 'visible' : 'hidden'
+            continue
+          }
+          button.style.removeProperty('max-width')
           const edge=zone.polygon.map((a,i)=>({xM:(a.xM+zone.polygon[(i+1)%zone.polygon.length].xM)/2,yM:(a.yM+zone.polygon[(i+1)%zone.polygon.length].yM)/2})).sort((a,b)=>a.yM-b.yM)[0]
           const comparing=latest.current.comparing,p=project(planToScene(comparing ? edge.xM : zone.label.xM,comparing ? edge.yM : zone.label.yM,comparing ? .3 : zone.kind==='greenhouse' ? zone.height+.3 : .9,d),matrix,width,height)
           let x=p.x,y=p.y
@@ -77,7 +143,10 @@ export default function FarmPlanScene({plan:source,areas,onAreaSelect,selectedAr
           button.style.transform=`translate(${x}px,${y}px) translate(-50%,-50%)`;button.style.visibility=p.visible ? 'visible' : 'hidden'
         }
       }
-    },()=>{if(!cancelled)setFailed(true)},{animateIntro:false,elevation:.85,zoom:1.05}).then(renderer=>{
+    },()=>{if(!cancelled)setFailed(true)},{
+      animateIntro:false,elevation:.85,zoom:1.05,
+      mapZoom: { wholeFarmMesh: () => latest.current.cameraAreaId ? undefined : latest.current.mesh.vertices },
+    }).then(renderer=>{
       if(cancelled){renderer.dispose();return}
       scene.current=renderer
       const current=latest.current,d=siteDimensions(current.plan)
@@ -97,20 +166,53 @@ export default function FarmPlanScene({plan:source,areas,onAreaSelect,selectedAr
     return point ? plan.zones.toReversed().find(z=>z.areaId && areas.some(a=>a.id===z.areaId) && pointInPolygon(point,z.polygon)) || null : null
   }
   const select=(id?:string)=>{if(id && onAreaSelect){setHovered(null);onAreaSelect(id)}}
-  const interactive=(event:ReactPointerEvent<HTMLDivElement>)=>(event.target as Element).closest('button')
+  const interactive=(event:ReactPointerEvent<HTMLDivElement>)=>(event.target as Element).closest('button, .nc-farm-camera')
   return <div className="nc-farm-scene-shell" data-overview-heatmap-settled={monitoringActive && comparison && (ready || failed) && Object.values(comparison).every(summary=>summary.state!=='loading') ? 'true' : undefined}>
-    <div className="nc-farm-scene" ref={host} role="group" aria-label={isolatedAreaId ? lt ? 'Pasirinktos Area 3D vaizdas.' : 'Selected Area 3D view.' : lt ? 'Bendras 3D ūkio planas. Pasirinkite Area.' : 'Farm 3D plan. Select an Area.'} data-hovered={!!hoverAreaId} data-comparing={!!comparison} data-selected-area={!!comparison && !!selectedAreaId} data-isolated-area={isolatedAreaId || undefined}
+    <div className="nc-farm-scene" ref={host} role="group" aria-label={floorMode && !isolatedAreaId ? (lt ? 'Viso ūkio šilumos žemėlapis' : 'Whole farm heatmap') : floorMode ? lt ? 'Zonos šilumos žemėlapis' : 'Area heatmap' : isolatedAreaId ? lt ? 'Pasirinktos Area 3D vaizdas.' : 'Selected Area 3D view.' : lt ? 'Bendras 3D ūkio planas. Pasirinkite Area.' : 'Farm 3D plan. Select an Area.'} data-hovered={!!hoverAreaId} data-comparing={!!comparison} data-selected-area={!!comparison && !!selectedAreaId} data-isolated-area={isolatedAreaId || undefined} data-room-layer={isolatedAreaId || farmHeatmap ? floorMode ? 'heatmap' : 'equipment' : undefined} data-floor-ready={floorMode && (floorHeatmap?.hasHeatmap || (farmHeatmap && [...farmHeatmap.areas.values()].some(tile => tile.hasHeatmap))) || undefined}
       onWheelCapture={event=>{if(event.altKey)autoFrame.current=false}}
       onPointerDown={event=>{if(event.button!==0 || interactive(event))return;down.current={x:event.clientX,y:event.clientY,id:event.pointerId,moved:false};setHovered(null)}}
       onPointerMove={event=>{const start=down.current;if(start && (start.id!==event.pointerId || Math.hypot(event.clientX-start.x,event.clientY-start.y)>6)){start.moved=true;autoFrame.current=false}if(event.buttons || interactive(event))return;setHovered(hit(event)?.id || null)}}
       onPointerLeave={()=>setHovered(null)} onPointerCancel={()=>{down.current=null;setHovered(null)}}
       onPointerUp={event=>{const start=down.current;down.current=null;if(!start || start.id!==event.pointerId || start.moved || interactive(event) || Math.hypot(event.clientX-start.x,event.clientY-start.y)>6)return;select(hit(event)?.areaId)}}>
-      <svg className="nc-farm-zone-outlines" aria-hidden="true">{plan.zones.map(zone=><polygon key={zone.id} data-active={zone.id===emphasis.areaId} ref={el=>{if(el)polygons.current.set(zone.id,el);else polygons.current.delete(zone.id)}} />)}</svg>
+      <svg className="nc-farm-zone-outlines" aria-hidden="true">{plan.zones.map(zone=><polygon key={zone.id} data-map-area={farmHeatmap ? zone.areaId : undefined} data-thermal={farmHeatmap?.areas.get(zone.areaId || '')?.hasHeatmap} data-active={!floorMode && zone.id===emphasis.areaId} ref={el=>{if(el)polygons.current.set(zone.id,el);else polygons.current.delete(zone.id)}} />)}</svg>
+      {floorMode && floorHeatmap && document.areas[0] && <FloorSensorMarkers areaId={document.areas[0].id} floor={floorHeatmap} origin={zoneBounds(document.areas[0])} elements={sensorElements} />}
+      {farmHeatmap && document.areas.map(area => {
+        const tile = farmHeatmap.areas.get(area.id)
+        return tile && <FloorSensorMarkers key={area.id} areaId={area.id} floor={tile} origin={zoneBounds(area)} elements={sensorElements} />
+      })}
       {!isolatedAreaId && plan.zones.map(zone=>{
         const area=areas.find(a=>a.id===zone.areaId),name=area?.name || zone.name
-        return <button type="button" key={zone.id} className="nc-farm-zone-label" title={area ? name : `${name} · ${lt ? 'Neišsaugota' : 'Unsaved'}`} ref={el=>{if(el)labels.current.set(zone.id,el);else labels.current.delete(zone.id)}} disabled={!area || !onAreaSelect} data-hovered={zone.id===hoverAreaId} data-muted={!comparison && !!hoverAreaId && zone.id!==hoverAreaId} data-selected={zone.id===selectedAreaId} aria-pressed={selectedAreaId===undefined ? undefined : zone.id===selectedAreaId} onPointerEnter={()=>setHovered(zone.id)} onPointerLeave={()=>setHovered(null)} onFocus={()=>setHovered(zone.id)} onBlur={()=>setHovered(null)} onClick={()=>select(area?.id)}><span>{name}</span></button>
+        const tile = farmHeatmap?.areas.get(zone.id)
+        return <button type="button" key={zone.id} className="nc-farm-zone-label" data-heatmap-area={tile ? zone.id : undefined} title={tile ? name + ' · ' + tile.caption : area ? name : `${name} · ${lt ? 'Neišsaugota' : 'Unsaved'}`} ref={el=>{if(el)labels.current.set(zone.id,el);else labels.current.delete(zone.id)}} disabled={!area || !onAreaSelect} data-hovered={zone.id===hoverAreaId} data-muted={!comparison && !!hoverAreaId && zone.id!==hoverAreaId} data-selected={zone.id===selectedAreaId} aria-pressed={selectedAreaId===undefined ? undefined : zone.id===selectedAreaId} onPointerEnter={()=>setHovered(zone.id)} onPointerLeave={()=>setHovered(null)} onFocus={()=>setHovered(zone.id)} onBlur={()=>setHovered(null)} onClick={()=>select(area?.id)}><span>{name}</span>{tile && <small>{tile.caption}</small>}</button>
       })}
-      <div className="nc-farm-camera" onPointerEnter={()=>setHovered(null)}><button type="button" aria-label={lt ? 'Visas ūkis' : 'Fit farm'} onClick={()=>{if(scene.current){scene.current.reset();autoFrame.current=true;const view=latest.current.comparing && host.current ? farmOverviewCamera(latest.current.plan,{width:host.current.clientWidth,height:host.current.clientHeight},latest.current.mesh.vertices) : null;if(view)scene.current.restoreCamera(view);else focusArea(scene.current,latest.current.plan)}}}><i className="fa-solid fa-cube" /></button><button type="button" aria-label={lt ? 'Priartinti' : 'Zoom in'} onClick={()=>{autoFrame.current=false;scene.current?.zoom(.85)}}>+</button><button type="button" aria-label={lt ? 'Atitolinti' : 'Zoom out'} onClick={()=>{autoFrame.current=false;scene.current?.zoom(1.18)}}>−</button><small>{lt ? 'Option / Alt + ratukas' : 'Option / Alt + scroll'}</small></div>
+      <div className="nc-farm-camera" role="group" aria-label={lt ? 'Žemėlapio valdymas' : 'Map controls'} onPointerEnter={() => setHovered(null)}>
+        <button type="button" aria-label={lt ? 'Priartinti' : 'Zoom in'} title={lt ? 'Priartinti' : 'Zoom in'}
+          disabled={!ready || failed} onClick={() => { autoFrame.current = false; scene.current?.zoom(.85) }}>+</button>
+        <input type="range" className="nc-farm-zoom-slider" aria-orientation="vertical"
+          aria-label={lt ? 'Žemėlapio mastelis' : 'Map zoom'} aria-valuetext={zoomPercent + '%'}
+          title={(lt ? 'Žemėlapio mastelis' : 'Map zoom') + ' · ' + zoomPercent + '%'}
+          min={Math.round(100 / sceneZoomLimits.farthest)} max={Math.round(100 / sceneZoomLimits.nearest)}
+          value={zoomPercent} disabled={!ready || failed}
+          onChange={event => {
+            const percent = event.currentTarget.valueAsNumber
+            autoFrame.current = false
+            setZoomPercent(percent)
+            scene.current?.setZoom(100 / percent)
+          }} />
+        <button type="button" aria-label={lt ? 'Atitolinti' : 'Zoom out'} title={lt ? 'Atitolinti' : 'Zoom out'}
+          disabled={!ready || failed} onClick={() => { autoFrame.current = false; scene.current?.zoom(1.18) }}>−</button>
+        <button type="button" className="nc-fit-camera" aria-label={lt ? 'Sutalpinti vaizdą' : 'Fit view'}
+          title={lt ? 'Sutalpinti vaizdą' : 'Fit view'} disabled={!ready || failed} onClick={() => {
+            if (!scene.current) return
+            scene.current.reset()
+            autoFrame.current = true
+            const current = latest.current
+            const view = current.comparing && host.current
+              ? farmOverviewCamera(current.plan, { width: host.current.clientWidth, height: host.current.clientHeight }, current.mesh.vertices) : null
+            if (view) scene.current.restoreCamera(view)
+            else focusArea(scene.current, current.plan)
+          }}><i className="fa-solid fa-expand" aria-hidden="true" /></button>
+      </div>
       {!plan.buildings.length && ready && <p className="nc-farm-scene-empty">{lt ? 'Pridėkite pirmą Area plano redaktoriuje.' : 'Add the first Area in the plan editor.'}</p>}
       {!ready && !failed && <div className="nc-farm-scene-status" role="status">{lt ? 'Kraunamas ūkio planas…' : 'Loading farm plan…'}</div>}
       {failed && <div className="nc-farm-scene-status" role="status"><p>{lt ? 'Šioje naršyklėje 3D vaizdas nepasiekiamas. Zonas galite pasirinkti sąraše.' : '3D is unavailable in this browser. Select an Area below.'}</p><div>{plan.zones.filter(z=>z.areaId).map(z=><button type="button" key={z.id} onPointerEnter={()=>setHovered(z.id)} onPointerLeave={()=>setHovered(null)} onFocus={()=>setHovered(z.id)} onBlur={()=>setHovered(null)} onClick={()=>select(z.areaId)}>{areas.find(a=>a.id===z.areaId)?.name || z.name}</button>)}</div></div>}

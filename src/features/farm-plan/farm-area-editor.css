@@ -295,11 +295,6 @@
 .nfa-equipment-panel .gh-equipment-collisions :is(summary,small,p) { color: #885f25; }
 .nfa-equipment-panel .gh-equipment-collisions strong { font-size: var(--type-caption); }
 
-.nc-farm-save-status { color: var(--color-text-secondary); font-size: var(--type-caption); white-space: nowrap; }
-.nc-farm-save-status[data-state="dirty"] { color: #a47730; }
-.nc-farm-save-status:is([data-state="error"],[data-state="conflict"]) { color: #a45c35; }
-@media(max-width:650px) { .nc-farm-save-status { max-width: 95px; overflow: hidden; text-overflow: ellipsis; } }
-
 /* Local tokens keep the global !important form defaults consistent in the dock. */
 .nfa-equipment-panel .gh-object-inspector[data-docked="true"] { --control-height-md: var(--control-height-sm); --type-body: var(--type-body-sm); --type-label: var(--type-caption); --space-12: 0.75rem; }
 /* The drawer header chooses a task; the body shows only that task's controls. */
@@ -339,3 +334,6 @@
   .nfa-equipment-panel:has(> .gh-library[data-compact="true"]) { padding: 10px 12px; }
   .nfa-equipment-panel:has(> .nfa-node-picker) { padding: 10px 12px; }
 }
+.nc-plan-import-modes { display: grid; gap: .6rem; padding: .75rem; border: 1px solid #d6ddd8; border-radius: .5rem; }
+.nc-plan-import-modes label { display: flex; align-items: center; gap: .5rem; cursor: pointer; }
+.nc-plan-import-modes input { margin: 0; width: auto; }

@@ -1,4 +1,5 @@
-export type NormalizedTrendPoint = { observedAt: string; value: number }
+export type MeasuredPoint = { observedAt: string; value: number }
+export type NormalizedTrendPoint = MeasuredPoint & { rawMaximum?: MeasuredPoint }
 
 export function numericTrendValue(value: unknown) {
   if (value === null || value === undefined || typeof value === 'boolean'
@@ -13,6 +14,11 @@ export function normalizeTrendPoints(items: Array<Record<string, unknown>>): Nor
     const timestamp = new Date(observedAt).getTime()
     const value = numericTrendValue(point.value)
     // NaN is an internal missing-value sentinel; renderers emit JSON null for it.
-    return observedAt && Number.isFinite(timestamp) ? [{ observedAt, value: value ?? NaN }] : []
+    const raw = point.rawMaximum as Partial<MeasuredPoint> | undefined
+    const maximum = numericTrendValue(raw?.value)
+    const rawMaximum = raw?.observedAt && Number.isFinite(Date.parse(raw.observedAt)) && maximum !== null
+      ? { observedAt: raw.observedAt, value: maximum } : undefined
+    return observedAt && Number.isFinite(timestamp)
+      ? [{ observedAt, value: value ?? NaN, ...(rawMaximum && { rawMaximum }) }] : []
   }).sort((left, right) => new Date(left.observedAt).getTime() - new Date(right.observedAt).getTime())
 }

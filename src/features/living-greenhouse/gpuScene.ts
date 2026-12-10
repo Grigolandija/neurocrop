@@ -1,5 +1,6 @@
 /// <reference types="@webgpu/types" />
 import { cameraMatrix, inverseMatrix, type Vec3 } from './sceneMath'
+import { centerMeshProjection, transformMapProjection } from './sceneFraming'
 import { sortWallSurfaces,WALL_OPACITY } from './wallSurfaces'
 import type { VolumeField } from './sceneGeometry'
 import type { LivingView } from './spatialEvidence'
@@ -37,14 +38,22 @@ async function webgpu(onLost: () => void): Promise<Backend> {
     const shader = device.createShaderModule({ code: `
       struct Uniforms { matrix: mat4x4f, material: vec4f }
       @group(0) @binding(0) var<uniform> uniforms: Uniforms;
+      @group(0) @binding(1) var floorTexture: texture_2d<f32>;
+      @group(0) @binding(2) var floorSampler: sampler;
       struct Vertex { @builtin(position) position: vec4f, @location(0) color: vec3f }
       @vertex fn vertexMain(@location(0) position: vec3f, @location(1) color: vec3f) -> Vertex {
         var output: Vertex; output.position = uniforms.matrix * vec4f(position, 1.0); output.color = color; return output;
       }
-      @fragment fn fragmentMain(input: Vertex) -> @location(0) vec4f { return vec4f(input.color, 1.0); }
+      @fragment fn fragmentMain(input: Vertex) -> @location(0) vec4f { if (input.color.x < 0.0) {
+          let uv = input.color.yz;
+          let sample = textureSampleLevel(floorTexture, floorSampler, uv, 0.0);
+          let inside = all(uv >= vec2f(0.0)) && all(uv <= vec2f(1.0));
+          return vec4f(mix(vec3f(.969,.969,.949), sample.rgb, select(0.0, sample.a, inside)), 1.0);
+        }
+        return vec4f(input.color, 1.0); }
       @fragment fn fragmentWall(input: Vertex) -> @location(0) vec4f { return vec4f(input.color, uniforms.material.x); }
     ` })
-    const matrixLayout=device.createBindGroupLayout({entries:[{binding:0,visibility:GPUShaderStage.VERTEX|GPUShaderStage.FRAGMENT,buffer:{type:'uniform'}}]})
+    const matrixLayout=device.createBindGroupLayout({entries:[{binding:0,visibility:GPUShaderStage.VERTEX|GPUShaderStage.FRAGMENT,buffer:{type:'uniform'}},{binding:1,visibility:GPUShaderStage.FRAGMENT,texture:{}},{binding:2,visibility:GPUShaderStage.FRAGMENT,sampler:{}}]})
     const meshLayout=device.createPipelineLayout({bindGroupLayouts:[matrixLayout]})
     const pipeline = await device.createRenderPipelineAsync({ layout: meshLayout, vertex: { module: shader, entryPoint: 'vertexMain', buffers: [{ arrayStride: 24, attributes: [{ shaderLocation: 0, offset: 0, format: 'float32x3' }, { shaderLocation: 1, offset: 12, format: 'float32x3' }] }] }, fragment: { module: shader, entryPoint: 'fragmentMain', targets: [{ format }] }, primitive: { topology: 'triangle-list', cullMode: 'none' }, depthStencil: { format: 'depth24plus', depthWriteEnabled: true, depthCompare: 'less' } })
     const wallPipeline=await device.createRenderPipelineAsync({layout:meshLayout,vertex:{module:shader,entryPoint:'vertexMain',buffers:[{arrayStride:24,attributes:[{shaderLocation:0,offset:0,format:'float32x3'},{shaderLocation:1,offset:12,format:'float32x3'}]}]},fragment:{module:shader,entryPoint:'fragmentWall',targets:[{format,blend:{color:{srcFactor:'src-alpha',dstFactor:'one-minus-src-alpha',operation:'add'},alpha:{srcFactor:'one',dstFactor:'one-minus-src-alpha',operation:'add'}}}]},primitive:{topology:'triangle-list',cullMode:'none'},depthStencil:{format:'depth24plus',depthWriteEnabled:false,depthCompare:'less-equal'}})
@@ -53,7 +62,15 @@ async function webgpu(onLost: () => void): Promise<Backend> {
     const volumePipeline = await device.createRenderPipelineAsync({ layout: 'auto', vertex: { module: volumeShader, entryPoint: 'vertexMain' }, fragment: { module: volumeShader, entryPoint: 'fragmentMain', targets: [{ format }] } })
     const uniform = device.createBuffer({ size: 80, usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST })
     const volumeUniform = device.createBuffer({ size: 672, usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST })
-    const bindGroup = device.createBindGroup({ layout: pipeline.getBindGroupLayout(0), entries: [{ binding: 0, resource: { buffer: uniform } }] })
+    const makeFloorTexture = (width: number, height: number) => device.createTexture({
+      size: [width,height], format: 'rgba8unorm', usage: GPUTextureUsage.TEXTURE_BINDING | GPUTextureUsage.COPY_DST,
+    })
+    let floorTexture = makeFloorTexture(1,1)
+    let lastFloor: ImageData | undefined
+    const bindMesh = () => device.createBindGroup({ layout: matrixLayout, entries: [
+      { binding: 0, resource: { buffer: uniform } }, { binding: 1, resource: floorTexture.createView() }, { binding: 2, resource: fieldSampler },
+    ] })
+    let bindGroup = bindMesh()
     let buffer: GPUBuffer | null = null, depth: GPUTexture | null = null, color: GPUTexture | null = null, fieldTexture: GPUTexture | null = null
     let wallBuffer:GPUBuffer|null=null, surfaces=new Float32Array(),surfaceOpacity=WALL_OPACITY
     let volumeGroup: GPUBindGroup | null = null, count = 0, bounds = [1, 1, 1], contours = Array(8).fill(-1), palette = new Float32Array(132), roofSlope = .32, slicePlane = [0,0,1,0]
@@ -76,6 +93,14 @@ async function webgpu(onLost: () => void): Promise<Backend> {
         bindVolume()
       },
       upload(data, field) {
+        if (field.floorRaster !== lastFloor) {
+          lastFloor = field.floorRaster
+          floorTexture.destroy()
+          floorTexture = makeFloorTexture(lastFloor?.width || 1, lastFloor?.height || 1)
+          if (lastFloor) device.queue.writeTexture({texture:floorTexture}, lastFloor.data.buffer as ArrayBuffer,
+            {bytesPerRow:lastFloor.width*4}, {width:lastFloor.width,height:lastFloor.height})
+          bindGroup = bindMesh()
+        }
         buffer?.destroy(); fieldTexture?.destroy();wallBuffer?.destroy()
         surfaces=field.surfaces ? new Float32Array(field.surfaces) : new Float32Array();surfaceOpacity=field.surfaceOpacity ?? WALL_OPACITY
         wallBuffer=surfaces.length ? device.createBuffer({size:surfaces.byteLength,usage:GPUBufferUsage.VERTEX|GPUBufferUsage.COPY_DST}) : null
@@ -99,7 +124,7 @@ async function webgpu(onLost: () => void): Promise<Backend> {
         composite.setPipeline(volumePipeline); composite.setBindGroup(0, volumeGroup); composite.draw(3); composite.end()
         device.queue.submit([encoder.finish()])
       },
-      dispose() { disposed = true; depth?.destroy(); color?.destroy(); fieldTexture?.destroy(); buffer?.destroy(); wallBuffer?.destroy(); uniform.destroy(); volumeUniform.destroy(); context.unconfigure(); device.destroy() },
+      dispose() { disposed = true; floorTexture.destroy(); depth?.destroy(); color?.destroy(); fieldTexture?.destroy(); buffer?.destroy(); wallBuffer?.destroy(); uniform.destroy(); volumeUniform.destroy(); context.unconfigure(); device.destroy() },
     }
   } catch (reason) { device.destroy(); throw reason }
 }
@@ -124,7 +149,7 @@ function webgl(): Backend {
   const program = programFor(`#version 300 es
     in vec3 position; in vec3 color; uniform mat4 matrix; out vec3 vColor;
     void main() { gl_Position=matrix*vec4(position,1.); gl_Position.z=2.*gl_Position.z-gl_Position.w; vColor=color; }`, `#version 300 es
-    precision highp float; in vec3 vColor; uniform float opacity; out vec4 outputColor; void main() { outputColor=vec4(vColor,opacity); }`)
+    precision highp float; in vec3 vColor; uniform float opacity; uniform sampler2D floorTexture; out vec4 outputColor; void main() { if(vColor.x<0.) { vec2 uv=vColor.yz; vec4 texel=texture(floorTexture,uv); bool inside=all(greaterThanEqual(uv,vec2(0.))) && all(lessThanEqual(uv,vec2(1.))); outputColor=vec4(mix(vec3(.969,.969,.949),texel.rgb,inside?texel.a:0.),1.); } else outputColor=vec4(vColor,opacity); }`)
   const volumeProgram = programFor(volumeVertexGl, volumeFragmentGl)
   const buffer = gl.createBuffer()!, vao = gl.createVertexArray()!, screenVao = gl.createVertexArray()!
   gl.bindVertexArray(vao); gl.bindBuffer(gl.ARRAY_BUFFER, buffer)
@@ -147,6 +172,16 @@ function webgl(): Backend {
     return t
   }
   const color = texture(), depth = texture(), fieldTexture = texture()
+  const floorTexture = texture()
+  gl.useProgram(program)
+  gl.uniform1i(gl.getUniformLocation(program,'floorTexture'),3)
+  gl.activeTexture(gl.TEXTURE3)
+  gl.bindTexture(gl.TEXTURE_2D,floorTexture)
+  gl.texParameteri(gl.TEXTURE_2D,gl.TEXTURE_MIN_FILTER,gl.LINEAR)
+  gl.texParameteri(gl.TEXTURE_2D,gl.TEXTURE_MAG_FILTER,gl.LINEAR)
+  gl.texImage2D(gl.TEXTURE_2D,0,gl.RGBA,1,1,0,gl.RGBA,gl.UNSIGNED_BYTE,null)
+  gl.activeTexture(gl.TEXTURE0)
+  let lastFloor: ImageData | undefined
   gl.bindTexture(gl.TEXTURE_2D,fieldTexture); gl.texParameteri(gl.TEXTURE_2D,gl.TEXTURE_MIN_FILTER,gl.LINEAR); gl.texParameteri(gl.TEXTURE_2D,gl.TEXTURE_MAG_FILTER,gl.LINEAR)
   let count = 0, bounds = [1, 1, 1], contours = Array(8).fill(-1), palette = new Float32Array(132), roofSlope = .32, slicePlane = [0,0,1,0]
   gl.clearColor(clear.r, clear.g, clear.b, 1)
@@ -163,6 +198,13 @@ function webgl(): Backend {
     },
     upload(data, field) {
       surfaces=field.surfaces ? new Float32Array(field.surfaces) : new Float32Array();surfaceOpacity=field.surfaceOpacity ?? WALL_OPACITY
+      if (field.floorRaster !== lastFloor) {
+        lastFloor = field.floorRaster
+        gl.activeTexture(gl.TEXTURE3)
+        gl.bindTexture(gl.TEXTURE_2D,floorTexture)
+        gl.texImage2D(gl.TEXTURE_2D,0,gl.RGBA,lastFloor?.width || 1,lastFloor?.height || 1,0,gl.RGBA,gl.UNSIGNED_BYTE,lastFloor?.data || null)
+        gl.activeTexture(gl.TEXTURE0)
+      }
       gl.bindBuffer(gl.ARRAY_BUFFER, buffer); gl.bufferData(gl.ARRAY_BUFFER, data, gl.STATIC_DRAW); count = data.length / 6
       gl.bindTexture(gl.TEXTURE_2D, fieldTexture); gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA8, field.width, field.height * field.layers, 0, gl.RGBA, gl.UNSIGNED_BYTE, field.pixels)
       bounds = field.bounds; roofSlope = field.roofSlope ?? .32; slicePlane = field.slicePlane || [0,0,1,0]; palette = field.palette ? new Float32Array(field.palette) : new Float32Array(132); contours=Array.from({length:8},(_,i)=>field.contours[i]?.normalized ?? -1)
@@ -180,13 +222,16 @@ function webgl(): Backend {
       for (const [i,t] of [color, depth, fieldTexture].entries()) { gl.activeTexture(gl.TEXTURE0 + i); gl.bindTexture(gl.TEXTURE_2D, t) }
       gl.drawArrays(gl.TRIANGLES, 0, 3)
     },
-    dispose() { gl.deleteBuffer(buffer); gl.deleteBuffer(wallBuffer);gl.deleteVertexArray(wallVao);gl.deleteVertexArray(vao); gl.deleteVertexArray(screenVao); gl.deleteProgram(program); gl.deleteProgram(volumeProgram); shaders.forEach(s => gl.deleteShader(s)); gl.deleteFramebuffer(framebuffer); [color,depth,fieldTexture].forEach(t => gl.deleteTexture(t)); gl.getExtension('WEBGL_lose_context')?.loseContext() },
+    dispose() { gl.deleteBuffer(buffer); gl.deleteBuffer(wallBuffer);gl.deleteVertexArray(wallVao);gl.deleteVertexArray(vao); gl.deleteVertexArray(screenVao); gl.deleteProgram(program); gl.deleteProgram(volumeProgram); shaders.forEach(s => gl.deleteShader(s)); gl.deleteFramebuffer(framebuffer); [color,depth,fieldTexture,floorTexture].forEach(t => gl.deleteTexture(t)); gl.getExtension('WEBGL_lose_context')?.loseContext() },
   }
 }
 
-export type LivingSceneCamera={azimuth:number;elevation:number;zoom:number;target:Vec3|null;extent:number|null}
+export const sceneZoomLimits = { nearest: .65, farthest: 3 } as const
 
-export async function createLivingScene(host: HTMLElement, onProject: (matrix: Float32Array, width: number, height: number) => void, onLost: () => void, camera: {targetHeight?:number;elevation?:number;zoom?:number;animateIntro?:boolean;backend?:'webgl'} = {}) {
+type ScreenPoint = [number, number]
+export type LivingSceneCamera={azimuth:number;elevation:number;zoom:number;target:Vec3|null;extent:number|null;mapOffset?:ScreenPoint}
+
+export async function createLivingScene(host: HTMLElement, onProject: (matrix: Float32Array, width: number, height: number, zoom: number) => void, onLost: () => void, camera: {targetHeight?:number;elevation?:number;zoom?:number;animateIntro?:boolean;backend?:'webgl';mapZoom?: { wholeFarmMesh:()=>Float32Array | undefined }} = {}) {
   let backend: Backend
   if(camera.backend==='webgl')backend=webgl()
   else try { backend = await webgpu(onLost) } catch { backend = webgl() }
@@ -198,6 +243,31 @@ export async function createLivingScene(host: HTMLElement, onProject: (matrix: F
   let focusTarget: Vec3 | null = null, focusSize: number | null = null
   let introStart=performance.now()
   const reducedMotion=camera.animateIntro===false || matchMedia('(prefers-reduced-motion: reduce)').matches
+  let mapOffset: ScreenPoint = [0, 0]
+  const setZoom = (value: number, anchor: ScreenPoint = [0, 0]) => {
+    if (!Number.isFinite(value)) return
+    const next = Math.max(sceneZoomLimits.nearest, Math.min(sceneZoomLimits.farthest, value))
+    if (zoom === next) return
+    if (camera.mapZoom) {
+      const ratio = zoom / next
+      // Ease back to the farm centre over the last part of the outward travel.
+      const far = sceneZoomLimits.farthest
+      const recenter = next > zoom && next > far - 1 && camera.mapZoom.wholeFarmMesh()
+        ? (far - next) / Math.min(1, far - zoom) : 1
+      mapOffset = [
+        (mapOffset[0] * ratio + anchor[0] * (1 - ratio)) * recenter,
+        (mapOffset[1] * ratio + anchor[1] * (1 - ratio)) * recenter,
+      ]
+    }
+    zoom = next
+    dirty = true
+  }
+  const screenAnchor = (clientX: number, clientY: number): ScreenPoint => {
+    const rect = canvas.getBoundingClientRect()
+    return rect.width && rect.height
+      ? [2 * (clientX - rect.left) / rect.width - 1, 1 - 2 * (clientY - rect.top) / rect.height]
+      : [0, 0]
+  }
   const pointers=new Map<number,{ x:number; y:number }>()
   let pinch=0
   let allocated=false
@@ -213,46 +283,52 @@ export async function createLivingScene(host: HTMLElement, onProject: (matrix: F
   const move=(e:PointerEvent) => {
     const before=pointers.get(e.pointerId); if (!before) return
     pointers.set(e.pointerId,{x:e.clientX,y:e.clientY})
-    if (pointers.size===2) { const [a,b]=[...pointers.values()]; const d=Math.hypot(a.x-b.x,a.y-b.y); if (pinch) zoom=Math.max(.65,Math.min(3,zoom*pinch/d)); pinch=d }
+    if (pointers.size===2) { const [a,b]=[...pointers.values()]; const d=Math.hypot(a.x-b.x,a.y-b.y); if (pinch) setZoom(zoom*pinch/d); pinch=d }
     else { azimuth-=(e.clientX-before.x)*.006; elevation=Math.max(.2,Math.min(1.48,elevation+(e.clientY-before.y)*.005)) }
     dirty=true
   }
   const up=(e:PointerEvent) => { pointers.delete(e.pointerId); pinch=0 }
   const wheel=(e:WheelEvent) => {
-    if (!e.altKey) return
+    if (!e.altKey || (e.target instanceof Element && e.target.closest('.nc-farm-camera'))) return
     e.preventDefault()
-    zoom=Math.max(.65,Math.min(3,zoom*Math.exp(e.deltaY*.001)))
-    dirty=true
+    const pixels = e.deltaY * (e.deltaMode === 1 ? 16 : e.deltaMode === 2 ? height : 1)
+    setZoom(zoom*Math.exp(pixels*.001), camera.mapZoom ? screenAnchor(e.clientX, e.clientY) : undefined)
   }
   const lost=(e:Event) => { e.preventDefault(); if (!disposed) onLost() }
-  canvas.addEventListener('pointerdown',down); canvas.addEventListener('pointermove',move); canvas.addEventListener('pointerup',up); canvas.addEventListener('pointercancel',up); canvas.addEventListener('wheel',wheel,{passive:false}); canvas.addEventListener('webglcontextlost',lost)
+  const wheelHost = camera.mapZoom ? host : canvas
+  canvas.addEventListener('pointerdown',down); canvas.addEventListener('pointermove',move); canvas.addEventListener('pointerup',up); canvas.addEventListener('pointercancel',up); wheelHost.addEventListener('wheel',wheel,{passive:false}); canvas.addEventListener('webglcontextlost',lost)
   const draw=(time:number) => {
     if (disposed) return
     const progress=reducedMotion ? 1 : Math.min(1,(time-introStart)/1400)
     if ((dirty || progress<1) && !document.hidden && width>0 && height>0) {
-      const aspect=width/height, distance=(focusSize ?? size)*(aspect<1 ? 2.45 : 1.8)*zoom*(1+.1*(1-progress))
+      const aspect=width/height, distance=(focusSize ?? size)*(aspect<1 ? 2.45 : 1.8)*(camera.mapZoom ? 1 : zoom)*(1+.1*(1-progress))
       const a=azimuth+.08*(1-progress)
       const eye:Vec3=[(focusTarget?.[0] ?? 0)+Math.sin(a)*Math.cos(elevation)*distance,Math.sin(elevation)*distance+(focusTarget?.[1] ?? camera.targetHeight ?? 0),(focusTarget?.[2] ?? 0)+Math.cos(a)*Math.cos(elevation)*distance]
       const matrix=cameraMatrix(eye,focusTarget ?? [0,camera.targetHeight ?? size*.035,0],aspect)
-      backend.draw(matrix,presentation); onProject(matrix,width,height); dirty=false
+      const framingMesh = camera.mapZoom?.wholeFarmMesh()
+      if (framingMesh) centerMeshProjection(matrix, framingMesh)
+      if (camera.mapZoom) transformMapProjection(matrix, 1 / zoom, mapOffset[0], mapOffset[1])
+      backend.draw(matrix,presentation); onProject(matrix,width,height,zoom); dirty=false
     }
     raf=requestAnimationFrame(draw)
   }
   raf=requestAnimationFrame(draw)
   return { name:backend.name,
-    getCamera():LivingSceneCamera { return {azimuth,elevation,zoom,target:focusTarget ? [...focusTarget] : null,extent:focusSize} },
+    getCamera():LivingSceneCamera { return {azimuth,elevation,zoom,target:focusTarget ? [...focusTarget] : null,extent:focusSize,...(camera.mapZoom ? {mapOffset:[...mapOffset] as ScreenPoint} : {})} },
     restoreCamera(view:LivingSceneCamera) {
       if(![view.azimuth,view.elevation,view.zoom].every(Number.isFinite) || (view.target!==null && (view.target.length!==3 || !view.target.every(Number.isFinite))) || (view.extent!==null && (!Number.isFinite(view.extent) || view.extent<=0)))return
-      azimuth=view.azimuth;elevation=Math.max(.2,Math.min(1.48,view.elevation));zoom=Math.max(.65,Math.min(3,view.zoom));focusTarget=view.target ? [...view.target] : null;focusSize=view.extent;dirty=true
+      azimuth=view.azimuth;elevation=Math.max(.2,Math.min(1.48,view.elevation));setZoom(view.zoom);focusTarget=view.target ? [...view.target] : null;focusSize=view.extent;dirty=true
+      mapOffset = view.mapOffset?.length === 2 && view.mapOffset.every(Number.isFinite) ? [...view.mapOffset] : [0, 0]
     },
     invalidate() { dirty=true },
     update(vertices:Float32Array,nextSize:number,field:VolumeField) { backend.upload(vertices,field); size=nextSize; dirty=true },
     setPresentation(view:LivingView, topography=false, spatialField=false) { presentation=view==='slice' ? 4 : view==='volume' ? spatialField ? 3 : topography ? 2 : 1 : 0; dirty=true },
-    reset(top=false) { elevation=top ? 1.47 : camera.elevation ?? .70; azimuth=top ? 0 : .67; zoom=camera.zoom ?? 1; dirty=true },
-    zoom(delta:number) { zoom=Math.max(.65,Math.min(3,zoom*delta)); dirty=true },
-    focus(target:Vec3 | null,extent?:number) { focusTarget=target; focusSize=extent ?? null; zoom=camera.zoom ?? 1; dirty=true },
+    reset(top=false) { elevation=top ? 1.47 : camera.elevation ?? .70; azimuth=top ? 0 : .67; zoom=camera.zoom ?? 1; mapOffset=[0,0]; dirty=true },
+    setZoom,
+    zoom(delta:number) { setZoom(zoom*delta) },
+    focus(target:Vec3 | null,extent?:number) { focusTarget=target; focusSize=extent ?? null; zoom=camera.zoom ?? 1; mapOffset=[0,0]; dirty=true },
     shiftOrigin(delta:Vec3) { const target=focusTarget ?? [0,camera.targetHeight ?? size*.035,0];focusTarget=target.map((n,i)=>n+delta[i]) as Vec3;dirty=true },
-    dispose() { disposed=true; cancelAnimationFrame(raf); observer.disconnect(); canvas.removeEventListener('pointerdown',down); canvas.removeEventListener('pointermove',move); canvas.removeEventListener('pointerup',up); canvas.removeEventListener('pointercancel',up); canvas.removeEventListener('wheel',wheel); canvas.removeEventListener('webglcontextlost',lost); backend.dispose(); canvas.remove() },
+    dispose() { disposed=true; cancelAnimationFrame(raf); observer.disconnect(); canvas.removeEventListener('pointerdown',down); canvas.removeEventListener('pointermove',move); canvas.removeEventListener('pointerup',up); canvas.removeEventListener('pointercancel',up); wheelHost.removeEventListener('wheel',wheel); canvas.removeEventListener('webglcontextlost',lost); backend.dispose(); canvas.remove() },
     restartIntro() { introStart=performance.now(); dirty=true },
   }
 }

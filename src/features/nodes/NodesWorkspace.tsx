@@ -222,8 +222,16 @@ export default function NodesWorkspace() {
   const [status, setStatus] = useState<'loading' | 'ready' | 'error'>('loading')
   const [error, setError] = useState('')
   const [feedback, setFeedback] = useState('')
+  const [moveError, setMoveError] = useState('')
+  const [movingNode, setMovingNode] = useState('')
   const [query, setQuery] = useState('')
-  const [areaFilter, setAreaFilter] = useState('all')
+  const areaFilter = new URLSearchParams(location.search).get('area') || 'all'
+  function setAreaFilter(id: string) {
+    const params = new URLSearchParams(location.search)
+    if (id === 'all') params.delete('area')
+    else params.set('area', id)
+    navigate({pathname: location.pathname, search: params.toString()}, {replace: true})
+  }
   const [stateFilter, setStateFilter] = useState('all')
   const [editor, setEditor] = useState<Editor | null>(null)
   const [registration, setRegistration] = useState<Registration | null>(null)
@@ -393,6 +401,26 @@ export default function NodesWorkspace() {
     }
   }
 
+  async function changeNodeArea(node: NodeRow, areaId: string) {
+    if (!canManageNodes || movingNode || areaId === node.areaId) return
+    setMovingNode(node.devEui)
+    setMoveError('')
+    setFeedback('')
+    try {
+      const result = await neurocropApi.updateNode(node.devEui, {areaId: areaId || null, sectionId: null}) as {node: {sectionId: string | null}}
+      const areaName = areas.find(area => area.id === areaId)?.name || tx('Unassigned')
+      setNodes(current => current.map(item => item.devEui === node.devEui
+        ? {...item, areaId, areaName, sectionId: result.node.sectionId || '', sectionName: areaName}
+        : item))
+      setFeedback(node.name + ' · ' + areaName)
+      setRefreshToken(value => value + 1)
+    } catch (reason) {
+      setMoveError(errorMessage(reason, tx('Could not change the node area.')))
+    } finally {
+      setMovingNode('')
+    }
+  }
+
   async function saveNode(event: FormEvent) {
     event.preventDefault()
     if (!editor || busy) return
@@ -513,6 +541,7 @@ export default function NodesWorkspace() {
       { label: tx('Offline'), value: counts.offline, active: stateFilter === 'offline', onClick: () => setStateFilter(stateFilter === 'offline' ? 'all' : 'offline') },
     ]} />
     {feedback ? <div className="management-notice success"><i className="fa-solid fa-circle-check" />{feedback}</div> : null}
+    {moveError && <p className="management-notice" role="alert">{moveError}</p>}
     <section className="nc-node-list">
       <div className="nc-list-toolbar">
         <label><span>{tx('Search nodes')}</span><input type="search" value={query} onChange={event => setQuery(event.target.value)} placeholder={tx('Search name, place or section')} /></label>
@@ -526,7 +555,13 @@ export default function NodesWorkspace() {
           const batteryLow = Number.isFinite(node.level) && Number(node.level) < 30
           return <tr key={node.devEui || node.id}>
             <td><button type="button" className="nc-node-identity" onClick={() => navigate(`/nodes/${encodeURIComponent((node.devEui || node.id).toLowerCase())}`)}><strong>{node.name}</strong>{node.simulated ? <em>{tx("Simulated")}</em> : null}{node.targetName ? <small>{node.targetName}</small> : null}</button></td>
-            <td data-label={tx('Location')}><strong>{node.sectionName}</strong>{node.areaName !== node.sectionName && <small>{node.areaName}</small>}</td>
+            <td data-label={tx('Location')}>{canManageNodes && node.devEui
+              ? <><select className="nc-node-area-select" aria-label={tx('Change area') + ' · ' + node.name} value={node.areaId} disabled={!!movingNode}
+                  onChange={event => void changeNodeArea(node, event.target.value)}>
+                  <option value="">{tx('Unassigned')}</option>
+                  {areas.map(area => <option key={area.id} value={area.id}>{area.name}</option>)}
+                </select>{node.sectionId && node.sectionName !== node.areaName && <small>{node.sectionName}</small>}</>
+              : <><strong>{node.sectionName}</strong>{node.areaName !== node.sectionName && <small>{node.areaName}</small>}</>}</td>
             <td><span className={`nc-status-new ${state.tone}`}><span className={`nc-state-dot ${state.tone}`} />{tx(state.label)}</span></td>
             <td data-label={tx('Battery')}><span className={`nc-node-battery ${batteryLow ? 'is-low' : ''}`}><i className={`fa-solid ${Number(node.level) < 25 ? 'fa-battery-quarter' : 'fa-battery-three-quarters'}`} />{Number.isFinite(node.level) ? `${node.transportStatus === 'offline' ? 'Last ' : ''}${node.level}%` :tx("Battery unknown")}</span></td>
             <td data-label={tx('Latest data')}>{lastPayload.relative}</td><td><button type="button" className="nc-node-sensor-setup-button" onClick={() => navigate(`/nodes/${encodeURIComponent((node.devEui || node.id).toLowerCase())}${canManageNodes ? '?setup=sensors' : ''}`)}><i className="fa-solid fa-sliders" />{tx(canManageNodes ? "Configure sensors" : "Sensors")}</button></td>
