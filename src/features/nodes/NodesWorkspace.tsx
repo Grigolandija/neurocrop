@@ -212,6 +212,14 @@ const targetTypes = [
   ['equipment', 'Equipment'], ['custom', 'Other target'],
 ] as const
 
+function nodePath(search: string, id?: string, setup = false) {
+  const params = new URLSearchParams(search)
+  params.delete('setup')
+  if (setup) params.set('setup', 'sensors')
+  const path = id ? '/nodes/' + encodeURIComponent(id.toLowerCase()) : '/nodes'
+  return params.size ? path + '?' + params.toString() : path
+}
+
 export default function NodesWorkspace() {
   const canManageNodes = ['owner', 'admin', 'technician'].includes(useContext(WorkspaceRole))
   const location = useLocation()
@@ -224,15 +232,19 @@ export default function NodesWorkspace() {
   const [feedback, setFeedback] = useState('')
   const [moveError, setMoveError] = useState('')
   const [movingNode, setMovingNode] = useState('')
-  const [query, setQuery] = useState('')
-  const areaFilter = new URLSearchParams(location.search).get('area') || 'all'
-  function setAreaFilter(id: string) {
+  const filters = new URLSearchParams(location.search)
+  const query = filters.get('q') || ''
+  const areaFilter = filters.get('area') || 'all'
+  const stateFilter = filters.get('state') || 'all'
+  function updateFilter(key: string, value: string) {
     const params = new URLSearchParams(location.search)
-    if (id === 'all') params.delete('area')
-    else params.set('area', id)
+    if (value) params.set(key, value)
+    else params.delete(key)
     navigate({pathname: location.pathname, search: params.toString()}, {replace: true})
   }
-  const [stateFilter, setStateFilter] = useState('all')
+  const setQuery = (text: string) => updateFilter('q', text)
+  const setAreaFilter = (id: string) => updateFilter('area', id === 'all' ? '' : id)
+  const setStateFilter = (state: string) => updateFilter('state', state === 'all' ? '' : state)
   const [editor, setEditor] = useState<Editor | null>(null)
   const [registration, setRegistration] = useState<Registration | null>(null)
   const [modalError, setModalError] = useState('')
@@ -343,14 +355,10 @@ export default function NodesWorkspace() {
     offline: nodes.filter(node => nodeState(node).key === 'offline').length,
   }), [nodes])
 
-  function defaultAssignment() {
-    return {areaId:areas[0]?.id || '',sectionId:''}
-  }
-
   function openRegistration() {
-    const assignment = defaultAssignment()
+    const areaId = areas.some(area => area.id === areaFilter) ? areaFilter : areas.length === 1 ? areas[0].id : ''
     setModalError('')
-    setRegistration({ ...assignment, devEui: '' })
+    setRegistration({ areaId, sectionId: '', devEui: '' })
   }
 
   function openEditor(node: NodeRow) {
@@ -450,7 +458,7 @@ export default function NodesWorkspace() {
       setFeedback(editor.history === 'delete'
         ? `${removedName} was unassigned and its measurement history was deleted. The hardware remains available for reassignment.`
         : `${removedName} was unassigned. The hardware remains available for reassignment.`)
-      navigate('/nodes', { replace: true })
+      navigate(nodePath(location.search), { replace: true })
       setRefreshToken((value) => value + 1)
     } catch (mutationError) {
       setModalError(errorMessage(mutationError, 'The node could not be removed.'))
@@ -489,7 +497,7 @@ export default function NodesWorkspace() {
   if (status === 'error') return <div className="node-detail-empty" data-react-nodes-workspace role="alert"><h2>{tx("Nodes could not be loaded")}</h2><p>{error}</p><button className="button-new secondary" onClick={() => setRefreshToken((value) => value + 1)}>{tx("Try again")}</button></div>
 
   if (routeNodeId) {
-    if (!selectedNode) return <div className="node-detail-page" data-react-nodes-workspace><button type="button" className="node-detail-back" onClick={() => navigate('/nodes')}><i className="fa-solid fa-chevron-left" />{tx("Nodes")}</button><section className="node-detail-empty"><h2>{tx("Node not found")}</h2><p>{tx("This node is no longer available in the current workspace.")}</p></section></div>
+    if (!selectedNode) return <div className="node-detail-page" data-react-nodes-workspace><button type="button" className="node-detail-back" onClick={() => navigate(nodePath(location.search))}><i className="fa-solid fa-chevron-left" />{tx("Nodes")}</button><section className="node-detail-empty"><h2>{tx("Node not found")}</h2><p>{tx("This node is no longer available in the current workspace.")}</p></section></div>
     const state = nodeState(selectedNode)
     const detailHeadline = state.key === 'healthy' ? tx('Reporting normally')
       : selectedNode.transportStatus === 'offline' ? tx('No recent data')
@@ -504,7 +512,7 @@ export default function NodesWorkspace() {
     const visibleGateways = gatewayLabels.length ? gatewayLabels : (selectedNode.lastGatewayIds || [])
     const radioSignal = [Number.isFinite(selectedNode.rssi) ? `${selectedNode.rssi} dBm` : '', Number.isFinite(selectedNode.snr) ? `SNR ${selectedNode.snr}` : '', Number.isFinite(selectedNode.spreadingFactor) ? `SF${selectedNode.spreadingFactor}` : ''].filter(Boolean).join(' · ')
     return <div className="node-detail-page nc-monitor-page" data-react-nodes-workspace>
-      <nav className="node-detail-breadcrumbs" aria-label="Breadcrumb"><button onClick={() => navigate('/nodes')}>{tx("Nodes")}</button><i className="fa-solid fa-chevron-right" /><span>{selectedNode.name}</span></nav>
+      <nav className="node-detail-breadcrumbs" aria-label="Breadcrumb"><button onClick={() => navigate(nodePath(location.search))}>{tx("Nodes")}</button><i className="fa-solid fa-chevron-right" /><span>{selectedNode.name}</span></nav>
       <header className="node-detail-head"><div><p>{tx("Sensor node")}</p><h2>{selectedNode.name}</h2><span>{selectedNode.simulated ? `${tx("Simulated")} · ` : ''}{selectedNode.areaName} · {selectedNode.sectionName}</span></div><div className="node-detail-actions">{selectedNode.devEui && <NodeDataLinks devEui={selectedNode.devEui} name={selectedNode.name} />}{canManageNodes && <button type="button" className="node-detail-secondary-action actionable" onClick={() => openEditor(selectedNode)}><i className="fa-solid fa-pen" />{tx("Edit node")}</button>}</div></header>
       {feedback ? <div className="management-notice success"><i className="fa-solid fa-circle-check" />{feedback}</div> : null}
       {modalError && !editor ? <div className="management-notice warning"><i className="fa-solid fa-triangle-exclamation" />{modalError}</div> : null}
@@ -554,7 +562,7 @@ export default function NodesWorkspace() {
           const lastPayload = formatLastPayload(node, node, translate)
           const batteryLow = Number.isFinite(node.level) && Number(node.level) < 30
           return <tr key={node.devEui || node.id}>
-            <td><button type="button" className="nc-node-identity" onClick={() => navigate(`/nodes/${encodeURIComponent((node.devEui || node.id).toLowerCase())}`)}><strong>{node.name}</strong>{node.simulated ? <em>{tx("Simulated")}</em> : null}{node.targetName ? <small>{node.targetName}</small> : null}</button></td>
+            <td><button type="button" className="nc-node-identity" onClick={() => navigate(nodePath(location.search, node.devEui || node.id))}><strong>{node.name}</strong>{node.simulated ? <em>{tx("Simulated")}</em> : null}{node.targetName ? <small>{node.targetName}</small> : null}</button></td>
             <td data-label={tx('Location')}>{canManageNodes && node.devEui
               ? <><select className="nc-node-area-select" aria-label={tx('Change area') + ' · ' + node.name} value={node.areaId} disabled={!!movingNode}
                   onChange={event => void changeNodeArea(node, event.target.value)}>
@@ -564,13 +572,13 @@ export default function NodesWorkspace() {
               : <><strong>{node.sectionName}</strong>{node.areaName !== node.sectionName && <small>{node.areaName}</small>}</>}</td>
             <td><span className={`nc-status-new ${state.tone}`}><span className={`nc-state-dot ${state.tone}`} />{tx(state.label)}</span></td>
             <td data-label={tx('Battery')}><span className={`nc-node-battery ${batteryLow ? 'is-low' : ''}`}><i className={`fa-solid ${Number(node.level) < 25 ? 'fa-battery-quarter' : 'fa-battery-three-quarters'}`} />{Number.isFinite(node.level) ? `${node.transportStatus === 'offline' ? 'Last ' : ''}${node.level}%` :tx("Battery unknown")}</span></td>
-            <td data-label={tx('Latest data')}>{lastPayload.relative}</td><td><button type="button" className="nc-node-sensor-setup-button" onClick={() => navigate(`/nodes/${encodeURIComponent((node.devEui || node.id).toLowerCase())}${canManageNodes ? '?setup=sensors' : ''}`)}><i className="fa-solid fa-sliders" />{tx(canManageNodes ? "Configure sensors" : "Sensors")}</button></td>
+            <td data-label={tx('Latest data')}>{lastPayload.relative}</td><td><button type="button" className="nc-node-sensor-setup-button" onClick={() => navigate(nodePath(location.search, node.devEui || node.id, canManageNodes))}><i className="fa-solid fa-sliders" />{tx(canManageNodes ? "Configure sensors" : "Sensors")}</button></td>
             <td className="nc-node-data-cell">{node.devEui ? <NodeDataLinks devEui={node.devEui} name={node.name} /> : "—"}</td>
           </tr>
         }) : <tr><td colSpan={7} className="nc-node-empty">{nodes.length ?tx("No nodes match these filters.") :tx("No nodes registered yet.")}</td></tr>}
       </tbody></table></div>
       <StructureFooter visible={visibleNodes.length} total={nodes.length} noun={tx('nodes')}
-        onReset={query || areaFilter !== 'all' || stateFilter !== 'all' ? () => { setQuery(''); setAreaFilter('all'); setStateFilter('all') } : undefined} />
+        onReset={query || areaFilter !== 'all' || stateFilter !== 'all' ? () => navigate('/nodes', {replace: true}) : undefined} />
     </section>
     {registration ? <RegistrationModal registration={registration} areas={areas} sections={sections} busy={busy} error={modalError} onChange={setRegistration} onAreaChange={chooseRegistrationArea} onClose={() => setRegistration(null)} onSubmit={registerNode} /> : null}
   </div>
@@ -578,6 +586,7 @@ export default function NodesWorkspace() {
 
 function SensorRow({ sensor, index, configurable, initiallyOpen, returnToNodesOnClose, busy, error, onSave, onHeightSave }: { sensor: Sensor; index: number; configurable: boolean; initiallyOpen: boolean; returnToNodesOnClose: boolean; busy: boolean; error: string; onSave: (sensor: Sensor, context: SensorContext) => Promise<boolean>; onHeightSave: (sensor: Sensor, height: number | null) => Promise<boolean> }) {
   const navigate = useNavigate()
+  const location = useLocation()
   const [editing, setEditing] = useState(initiallyOpen)
   const canManageHeight = ['owner', 'admin', 'technician'].includes(useContext(WorkspaceRole))
   const [heightEditing,setHeightEditing]=useState(false)
@@ -630,7 +639,7 @@ function SensorRow({ sensor, index, configurable, initiallyOpen, returnToNodesOn
   const displayName = sensorLabel(sensor)
   const closeSetup = () => {
     setEditing(false)
-    if (returnToNodesOnClose) navigate('/nodes', { replace: true })
+    if (returnToNodesOnClose) navigate(nodePath(location.search), { replace: true })
   }
   const actionLabel = setupNeedsAttention ? tx("Set up") : tx("Climate use")
   return <><div className="nc-node-sensor-row"><span><i className={`fa-solid ${index % 2 ? 'fa-temperature-half' : 'fa-wave-square'}`} /></span><div><strong>{displayName}</strong><small>{summary}</small></div><div className="nc-node-sensor-actions">{canManageHeight && sensor.configurable && !isAirClimateSensor ? <button type="button" className="nc-sensor-height-trigger" onClick={()=>setHeightEditing(true)}><i className="fa-solid fa-arrows-up-down" />{sensor.heightCm == null ? tx("Set height") : `${sensor.heightCm/100} m`}</button> : null}<span className="node-detail-status" data-tone={setupNeedsAttention ? 'warning' : 'optimal'}><i className="fa-solid fa-circle" />{tx(setupNeedsAttention ? "Needs setup" : "Ready")}</span>{configurable ? <button type="button" className="nc-sensor-context-toggle" data-attention={setupNeedsAttention} onClick={() => setEditing(true)}><i className={`fa-solid ${isAirClimateSensor ? 'fa-cloud-sun' : 'fa-location-dot'}`} />{actionLabel}</button> : null}</div></div>{heightEditing ? <SensorHeightEditor name={displayName} heightCm={sensor.heightCm} busy={busy} error={error} onClose={()=>setHeightEditing(false)} onSave={height=>onHeightSave(sensor,height)} /> : null}{configurable && editing ? <ModalPortal><div className="nc-nodes-modal-layer"><button className="nc-nodes-modal-backdrop" onClick={closeSetup} aria-label={tx("Close")} /><section className="management-modal-shell nc-sensor-setup-modal" role="dialog" aria-modal="true" aria-labelledby={`sensorSetupTitle-${index}`}><header className="node-edit-modal-head"><div><p className="eyebrow">{tx("Sensor measurement")}</p><h2 id={`sensorSetupTitle-${index}`}>{displayName}</h2><span>{summary}</span></div><button type="button" className="node-edit-close" onClick={closeSetup} aria-label={tx("Close setup")}><i className="fa-solid fa-xmark" /></button></header><div className="nc-node-sensor-context">
@@ -669,7 +678,7 @@ function RegistrationModal({ registration, areas, sections, busy, error, onChang
       if (event.shiftKey && event.target === first) { event.preventDefault(); last?.focus() }
       if (!event.shiftKey && event.target === last) { event.preventDefault(); first?.focus() }
     }} className="management-modal-shell node-edit-modal node-register-modal" role="dialog" aria-modal="true" aria-labelledby="nodeRegistrationTitle"><header className="node-edit-modal-head"><div><p className="eyebrow">{tx("Register hardware")}</p><h2 id="nodeRegistrationTitle">{tx("Connect a sensor node")}</h2><span>{tx("Assign this Node to the Area where it is installed.")}</span></div><button type="button" className="node-edit-close" onClick={onClose} aria-label="Close register node dialog"><i className="fa-solid fa-xmark" /></button></header>
-    {areas.length ? <form className="node-edit-form node-register-modal-form" onSubmit={onSubmit}><label className="node-edit-field"><span>{tx("Area")}</span><select value={registration.areaId} onChange={(event) => onAreaChange(event.target.value)}>{areas.map((area) => <option value={area.id} key={area.id}>{area.name}</option>)}</select></label>{availableSections.length>0 && <label className="node-edit-field"><span>{tx("Growing group (optional)")}</span><select value={registration.sectionId} onChange={event=>onChange({...registration,sectionId:event.target.value})}><option value="">{tx("Whole Area")}</option>{availableSections.map(group=><option value={group.id} key={group.id}>{group.name}</option>)}</select></label>}<label className="node-edit-field field-wide"><span>DevEUI</span><input value={registration.devEui} onChange={(event) => onChange({ ...registration, devEui: normalizeDevEui(event.target.value) })} placeholder="70B3D57ED006ABCD" minLength={16} maxLength={16} pattern="[0-9A-Fa-f]{16}" required /></label>{error ? <p className="management-modal-error field-wide" role="alert">{error}</p> : null}<footer className="node-edit-footer field-wide"><button type="button" className="button-new secondary" onClick={onClose}>{tx("Cancel")}</button><button type="submit" className="button-new primary" disabled={busy || !registration.areaId}><i className={`fa-solid ${busy ? 'fa-spinner fa-spin' : 'fa-plus'}`} />{busy ? 'Registering…' :tx("Register node")}</button></footer></form> : <div className="node-register-empty"><p>{tx("Create an Area before registering a Node.")}</p><button type="button" className="button-new secondary" onClick={onClose}>{tx("Close")}</button></div>}
+    {areas.length ? <form className="node-edit-form node-register-modal-form" onSubmit={onSubmit}><label className="node-edit-field"><span>{tx("Area")}</span><select required value={registration.areaId} onChange={(event) => onAreaChange(event.target.value)}><option value="" disabled>{tx("Select Area")}</option>{areas.map((area) => <option value={area.id} key={area.id}>{area.name}</option>)}</select></label>{availableSections.length>0 && <label className="node-edit-field"><span>{tx("Growing group (optional)")}</span><select value={registration.sectionId} onChange={event=>onChange({...registration,sectionId:event.target.value})}><option value="">{tx("Whole Area")}</option>{availableSections.map(group=><option value={group.id} key={group.id}>{group.name}</option>)}</select></label>}<label className="node-edit-field field-wide"><span>DevEUI</span><input value={registration.devEui} onChange={(event) => onChange({ ...registration, devEui: normalizeDevEui(event.target.value) })} placeholder="70B3D57ED006ABCD" minLength={16} maxLength={16} pattern="[0-9A-Fa-f]{16}" required /></label>{error ? <p className="management-modal-error field-wide" role="alert">{error}</p> : null}<footer className="node-edit-footer field-wide"><button type="button" className="button-new secondary" onClick={onClose}>{tx("Cancel")}</button><button type="submit" className="button-new primary" disabled={busy || !registration.areaId}><i className={`fa-solid ${busy ? 'fa-spinner fa-spin' : 'fa-plus'}`} />{busy ? 'Registering…' :tx("Register node")}</button></footer></form> : <div className="node-register-empty"><p>{tx("Create an Area before registering a Node.")}</p><button type="button" className="button-new secondary" onClick={onClose}>{tx("Close")}</button></div>}
   </section></div></ModalPortal>
 }
 

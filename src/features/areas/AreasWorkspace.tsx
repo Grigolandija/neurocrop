@@ -2,6 +2,7 @@ import { translateInterfaceText as tx } from '../../i18n'
 import { WorkspaceRole } from '../../state/workspaceRole'
 import { useContext, useEffect, useMemo, useState } from 'react'
 import { useLocation, useNavigate } from 'react-router'
+import AreaRename from './AreaRename'
 import AreaGroupActions from './AreaGroupActions'
 import { ModalPortal } from '../../components/ModalPortal'
 import { StructureHeader, StructureSummary, StructureFooter } from '../../components/StructureWorkspace'
@@ -290,13 +291,17 @@ export default function AreasWorkspace() {
         <div className="nc-area-list-head"><span>{tx("Area")}</span><span>{tx("Environment")}</span><span>{tx("Coverage")}</span><span>{tx("Health")}</span><span>{tx("Area Map")}</span><span /></div>
         {visibleAreas.map((area) => <article className={expandedId === area.id ? 'expanded' : ''} key={area.id}>
           <div className="nc-area-row">
-            <button type="button" className="nc-area-name" onClick={() => setExpandedId(expandedId === area.id ? null : area.id)} aria-expanded={expandedId === area.id}>
+            <div className="nc-area-identity"><button type="button" className="nc-area-name" onClick={() => setExpandedId(expandedId === area.id ? null : area.id)} aria-expanded={expandedId === area.id}>
               <span className="nc-area-glyph"><i className={`fa-solid ${kindIcon(area.kind)}`} /></span>
               <span><strong>{area.name}</strong><small>{area.location ||tx("Location not specified")}</small></span>
               <i className={`fa-solid fa-chevron-${expandedId === area.id ? 'up' : 'down'}`} />
-            </button>
+            </button>{canEdit && <AreaRename name={area.name} onSave={async name=>{
+              await neurocropApi.renameArea(area.id,name,area.name)
+              setAreas(current=>current.map(row=>row.id===area.id ? {...row,name} : row))
+              setRefreshToken(current=>current+1)
+            }}/>}</div>
             <span className="nc-area-kind">{area.kind}</span>
-            <span className="nc-area-coverage">{canEdit ? <button className="nc-area-group-button" type="button" aria-expanded={groupAreaId===area.id} aria-label={`${tx("Growing groups")} · ${area.name}`} onClick={() => setGroupAreaId(current => current===area.id ? null : area.id)}><i className="fa-solid fa-layer-group" aria-hidden="true" /> {tx("Growing groups")} · {area.sectionCount}</button> : <strong>{area.sectionCount} {tx("groups")}</strong>}<small>{area.nodeCount} {tx("nodes ·")} {area.reportingCount} {tx("reporting")}</small></span>
+            <span className="nc-area-coverage">{canEdit ? <button className="nc-area-group-button" type="button" aria-expanded={groupAreaId===area.id} aria-label={`${tx("Growing groups")} · ${area.name}`} onClick={() => setGroupAreaId(current => current===area.id ? null : area.id)}><i className="fa-solid fa-layer-group" aria-hidden="true" /> {tx("Growing groups")} · {area.sectionCount}</button> : <strong>{area.sectionCount} {tx("groups")}</strong>}<small><button type="button" className="nc-area-nodes-link" disabled={!workspaceReady} onClick={()=>navigate('/nodes?area='+encodeURIComponent(area.id))}>{area.nodeCount} {tx('nodes')}</button> · {area.reportingCount} {tx("reporting")}</small></span>
             <span className="nc-area-health">{area.score !== null ? <b>{area.score}</b> : <b>—</b>}<i data-health={area.health}>{healthCopy(area.health)}</i></span>
             <div className="nc-area-map-state" data-state={area.mapConfigured ? 'active' : 'setup'}>
               <span><i />{area.mapConfigured ? tx("Active") : tx("Setup required")}</span>

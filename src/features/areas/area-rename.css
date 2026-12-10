@@ -1,0 +1,8 @@
+.nc-area-identity { display:flex; align-items:center; gap:.3rem; min-width:0 }
+.nc-area-identity .nc-area-name { min-width:0; flex:1 }
+.nc-area-identity:has(.nc-rename-form) .nc-area-name, .nfa-location:has(.nc-rename-form) > select { display:none }
+.nc-rename-toggle,.nc-rename-form button { display:inline-grid; place-items:center; flex:0 0 auto; min-width:1.9rem; min-height:1.9rem; border:1px solid var(--color-border); border-radius:var(--radius-control); color:var(--color-secondary); background:var(--color-surface) }
+.nc-rename-form { display:flex; align-items:center; flex-wrap:wrap; gap:.25rem; min-width:0 }
+.nc-rename-form input { flex:1 1 5rem; min-width:4rem; width:12rem; max-width:100%; min-height:1.95rem; padding:.25rem .4rem; border:1px solid var(--color-border); border-radius:var(--radius-control) }
+.nc-area-nodes-link { font:inherit; color:var(--color-secondary); text-decoration:underline; text-underline-offset:.15em; border:0; background:transparent; padding:0 }
+.nc-rename-form small { flex-basis:100%; color:var(--color-danger) }

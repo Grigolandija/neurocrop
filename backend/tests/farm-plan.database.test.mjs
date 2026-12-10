@@ -25,10 +25,10 @@ test('direct Area authoring with PostgreSQL: identity, isolation, deletion and r
     }};
     const routes=new Map();
     registerFarmPlanRoutes({get:(path,...h)=>routes.set(`GET ${path}`,h),patch:(path,...h)=>routes.set(`PATCH ${path}`,h)},{database:{query:(s,p)=>client.query(s,p),pool:{connect:async()=>connection}}});
-    async function invoke(method,body,organizationId=org,role='owner'){
-      const req={body,user:{id:user,organizationId,role}};
+    async function invoke(method,body,organizationId=org,role='owner',areaId){
+      const req={body,params:{areaId},user:{id:user,organizationId,role}};
       const res={statusCode:200,status(code){this.statusCode=code;return this;},set(){return this;},json(body){this.body=body;return this;}};
-      const h=routes.get(`${method} /farm-plan`);
+      const h=routes.get(`${method} ${areaId ? '/areas/:areaId/name' : '/farm-plan'}`);
       const run=async i=>{if(i>=h.length)return;let next;await h[i](req,res,error=>{if(error)throw error;next=run(i+1);});await next;};
       await run(0);return res;
     }
@@ -63,10 +63,23 @@ test('direct Area authoring with PostgreSQL: identity, isolation, deletion and r
     // Implicit Area scopes are created automatically; only the explicit crop
     // group is the child whose preservation this conflict must protect.
     assert.equal((await client.query('SELECT count(*)::int AS n FROM sections WHERE organization_id=$1 AND NOT is_area_default',[org])).rows[0].n,1);
+    const rename={name:'Nursery',expectedName:'Renamed room'};
+    assert.equal((await invoke('PATCH',rename,org,'viewer',first)).statusCode,403);
+    assert.equal((await invoke('PATCH',rename,other,'owner',first)).statusCode,404);
+    assert.equal((await invoke('PATCH',rename,org,'grower',first)).statusCode,200);
+    result=await invoke('GET');
+    assert.equal(result.body.plan.areas[0].name,'Nursery');
+    assert.equal(result.body.areas.find(area=>area.id===first).name,'Nursery');
+    assert.equal(result.body.revision,4);
+    assert.equal((await invoke('PATCH',rename,org,'owner',first)).statusCode,409);
+    assert.equal((await invoke('PATCH',{plan:smaller,expectedRevision:3})).statusCode,409);
+    const groups=await client.query('SELECT is_area_default,name FROM sections WHERE organization_id=$1 AND area_id=$2',[org,first]);
+    assert.equal(groups.rows.find(group=>group.is_area_default).name,'Nursery');
+    assert.equal(groups.rows.find(group=>!group.is_area_default).name,'Test Section');
     await client.query('DELETE FROM sections WHERE organization_id=$1',[org]);
     await client.query('DELETE FROM areas WHERE id=$1',[first]);
     result=await invoke('GET');assert.equal(result.body.plan.areas.length,0);
-    result=await invoke('PATCH',{plan:smaller,expectedRevision:3});assert.equal(result.statusCode,409);assert.equal(result.body.error.code,'AREA_REMOVED');
+    result=await invoke('PATCH',{plan:smaller,expectedRevision:4});assert.equal(result.statusCode,409);assert.equal(result.body.error.code,'AREA_REMOVED');
     console.log('Verified real DB Area creation/update, no duplication, organization isolation, conflict rollback and safe deletion. All test data rolled back.');
   }finally{
     await client.query('ROLLBACK');client.release();await closePool();
