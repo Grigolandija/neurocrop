@@ -46,9 +46,9 @@ test('a grower creates Areas, saves equipment and Node height, reloads, and open
   const created: string[] = []
   try {
     await editor.getByTitle('Add Area', { exact: true }).click()
-    await properties.getByRole('tab', { name: 'Settings', exact: true }).click()
-    await properties.getByLabel('Name', { exact: true }).fill('Propagation room')
-    await properties.getByLabel('Name', { exact: true }).press('Enter')
+    const newArea = page.getByRole('dialog',{name:'New area'})
+    await newArea.getByLabel('Area name').fill('Propagation room')
+    await newArea.getByRole('button',{name:'Continue to plan'}).click()
     await properties.getByRole('tab', { name: 'Dimensions', exact: true }).click()
     await enterNumber(page, 'Height, m', '4')
     await save.click()
@@ -101,6 +101,8 @@ test('a grower creates Areas, saves equipment and Node height, reloads, and open
     expect(nodes.nodes.find(node => node.devEui === devEui)?.installationHeightCm).toBe(175)
 
     await editor.getByTitle('Add Area', { exact: true }).click()
+    await newArea.getByLabel('Area name').fill('Second room')
+    await newArea.getByRole('button',{name:'Continue to plan'}).click()
     await save.click()
     await expect(save).toHaveText('Saved')
     farm = await get<SavedFarm>(page, '/farm-plan')
@@ -123,7 +125,7 @@ test('a grower creates Areas, saves equipment and Node height, reloads, and open
     await expect(layers.getByRole('button', {name:'2D heatmap'})).toHaveAttribute('aria-pressed', 'true')
     await expect(scene).toHaveAttribute('data-room-layer','heatmap')
     const marker = scene.getByRole('button', {name:'CI Authoring Node', exact:true})
-    await marker.focus()
+    await marker.hover()
     await expect(scene.getByRole('tooltip')).toContainText('CI Authoring Node')
     const loaded = await get<{ map: GreenhouseMap }>(page, `/areas/${areaId}/map`)
     expect(loaded.map.objects.map(item => [item.id, item.xM, item.yM, item.rotationDeg])).toEqual(layout.objects.map(item => [item.id, item.xM, item.yM, item.rotationDeg]))
