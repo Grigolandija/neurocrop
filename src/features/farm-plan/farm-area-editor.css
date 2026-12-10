@@ -46,6 +46,7 @@
 .nfa-drawer-heading i { color: var(--color-text-secondary); font-size: 12px; }
 .nfa-drawer-heading strong { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: var(--type-caption); font-weight: var(--weight-semibold); }
 .nfa-drawer-heading span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--color-text-secondary); font-size: var(--type-caption); }
+.nfa-node-picker button[aria-pressed="true"] { border-color: var(--color-accent, #326947); background: #eaf3ec; }
 .nfa-drawer-body { min-height: 0; overflow-y: auto; overscroll-behavior: contain; scrollbar-width: thin; }
 .nfa-editor label { display: grid; min-width: 0; gap: 6px; color: var(--color-text-secondary); font-size: var(--type-caption); }
 .nfa-editor input[type="checkbox"] { accent-color: #28694f; }
@@ -136,6 +137,10 @@
 .nfa-object-list button { display: flex; align-items: center; gap: 12px; min-width: 0; border: 1px solid #e0e7de; border-radius: 7px; padding: 10px 14px; background: #fbfcf9; color: #44644f; text-align: left; }
 .nfa-object-list button { justify-content: space-between; }
 .nfa-equipment-panel:has(> .nfa-node-picker) { padding: 10px 18px; }
+@media (min-width: 1000px) {
+  .nfa-equipment-panel:has(> .nfa-node-picker):has(> .nfa-node-inspector) { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); align-items: start; gap: 18px; }
+  .nfa-equipment-panel > .nfa-message { grid-column: 1 / -1; }
+}
 .nfa-node-picker { --control-height-md: var(--control-height-sm); --type-body: var(--type-body-sm); --type-label: var(--type-caption); --space-12: 0.75rem; }
 .nfa-node-picker-toolbar { display: flex; align-items: center; flex-wrap: wrap; gap: 8px; margin-bottom: 8px; }
 .nfa-node-picker-toolbar > input { flex: 0 1 260px; width: 260px; max-width: 100%; }
