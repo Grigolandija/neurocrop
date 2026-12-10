@@ -340,3 +340,6 @@
 .nc-plan-import-modes { display: grid; gap: .6rem; padding: .75rem; border: 1px solid #d6ddd8; border-radius: .5rem; }
 .nc-plan-import-modes label { display: flex; align-items: center; gap: .5rem; cursor: pointer; }
 .nc-plan-import-modes input { margin: 0; width: auto; }
+
+.nfa-optional-groups { border-top: 1px solid var(--color-border); margin-top: .75rem; }
+.nfa-optional-groups > summary { cursor: pointer; padding: .8rem 0; font-weight: 600; }

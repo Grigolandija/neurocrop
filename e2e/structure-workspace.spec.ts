@@ -3,6 +3,7 @@ import { expect, test, type Page } from '@playwright/test'
 async function setup(page: Page, role = 'owner') {
   const api = 'http://structure.test'
   const now = new Date().toISOString()
+  const profilesByArea: Record<string, string | null> = {north:'tomato',south:'cucumber'}
   const areas = [
     { id: 'north', name: 'North greenhouse', kind: 'Greenhouse', location: 'Kaunas', map_enabled: true, map_configured: true },
     { id: 'south', name: 'South greenhouse', kind: 'Greenhouse', location: 'Kaunas' },
@@ -24,7 +25,7 @@ async function setup(page: Page, role = 'owner') {
     const url=new URL(route.request().url()),path=url.pathname
     let data: unknown = {}
     if (path === '/auth/me') data = { user: { id: 'structure-user', email: 'test@example.test', name: 'Test', role, organizationId: 'test' } }
-    if (path === '/areas') data = { areas }
+    if (path === '/areas') data = { areas:areas.map(a=>({...a,crop_profile:profilesByArea[a.id]})) }
     if (path === '/farm-plan') data = {draftScope:'test:structure-user',revision:1,updatedAt:now,plan:{version:2,name:'Test farm',dimensions:{widthM:50,lengthM:34},areas:farmAreas},areas,layouts:[],permissions:{canEdit:true}}
     if (path === '/sections' && route.request().method()==='POST') {
       const body=route.request().postDataJSON()
@@ -45,7 +46,10 @@ async function setup(page: Page, role = 'owner') {
       area.name=name
       return route.fulfill({json:{area:{id:area.id,name}}})
     }
-    if(area && path.endsWith('/cultivation'))data={areaId:area.id,defaultSectionId:`scope-${area.id}`,cropProfile:sections.find(group=>group.areaId===area.id)?.profileId}
+    if(area && path.endsWith('/cultivation')) {
+      if(route.request().method()==='PATCH')profilesByArea[area.id]=route.request().postDataJSON().cropProfile
+      data={areaId:area.id,defaultSectionId:'scope-'+area.id,cropProfile:profilesByArea[area.id] || null}
+    }
     if(area && path.endsWith('/map'))data={area,mapEnabled:true,map:null,nodes:nodes.filter(node=>node.areaId===area.id),revision:0,updatedAt:null,permissions:{canEdit:true}}
     if (path === '/nodes') data = { nodes }
     if (path === '/dashboard') data = { sites: areas.map((a, i) => ({ ...a, zones: [{ ...sections[i], overall: { state: ['optimal', 'critical', 'warning'][i], score: [95, 32, 68][i] } }] })) }
@@ -73,11 +77,11 @@ test('an owner creates and assigns growing groups directly from the Area row',as
   await panel.getByRole('button',{name:'Move group'}).click()
   await expect(panel.getByRole('status')).toContainText('Cucumber zone is assigned to North greenhouse')
   await expect(panel.getByLabel('Choose group').locator('option[value="cucumber"]')).toHaveCount(0)
-  await expect(open).toContainText('3')
+  await expect(page.locator('.nc-area-optional-groups > summary')).toContainText('3')
   await panel.getByLabel('Choose group').selectOption('free')
   await panel.getByRole('button',{name:'Assign group',exact:true}).click()
   await expect(panel.getByRole('status')).toContainText('Herbs is assigned to North greenhouse')
-  await expect(open).toContainText('4')
+  await expect(page.locator('.nc-area-optional-groups > summary')).toContainText('4')
   await expect(page).toHaveURL(/\/areas$/)
   await page.reload()
   await open.click()
@@ -86,18 +90,25 @@ test('an owner creates and assigns growing groups directly from the Area row',as
 })
 test('rename from the directory, cancel with Escape, and keep filters when returning from a node', async ({page})=>{
   await setup(page)
-  const rename = page.getByRole('button',{name:'Rename area · North greenhouse',exact:true})
+  const rename = page.getByRole('button',{name:'Edit area · North greenhouse',exact:true})
   await rename.click()
   const name = page.getByRole('textbox',{name:'Area name',exact:true})
+  const modal=page.getByRole('dialog',{name:'Edit area'})
+  const box=await modal.boundingBox()
+  const viewport=page.viewportSize()!
+  expect(Math.abs(box!.x+box!.width/2-viewport.width/2)).toBeLessThan(2)
+  expect(Math.abs(box!.y+box!.height/2-viewport.height/2)).toBeLessThan(2)
   await name.fill('Discard me')
   await name.press('Escape')
   await expect(rename).toBeFocused()
   await rename.click()
+  await modal.getByLabel('Area crop profile',{exact:true}).selectOption('cucumber')
   await name.fill('North nursery')
   await name.press('Enter')
-  const row=page.locator('.nc-area-row').filter({has:page.getByRole('button',{name:'Rename area · North nursery',exact:true})})
+  const row=page.locator('.nc-area-row').filter({has:page.getByRole('button',{name:'Edit area · North nursery',exact:true})})
   await expect(row).toBeVisible()
   await page.reload()
+  await expect(row.locator('.nc-area-kind')).toHaveText('Cucumbers')
   await row.locator('.nc-area-nodes-link').click()
   await expect(page.getByRole('combobox',{name:'Area',exact:true})).toHaveValue('north')
   const search=page.getByRole('searchbox')
@@ -113,7 +124,7 @@ test('rename from the directory, cancel with Escape, and keep filters when retur
 
 test('area groups are read-only for a viewer',async({page})=>{
   await setup(page,'viewer')
-  await expect(page.getByRole('button',{name:/Rename area/})).toHaveCount(0)
+  await expect(page.getByRole('button',{name:/Edit area/})).toHaveCount(0)
   await expect(page.getByRole('button',{name:'Growing groups · North greenhouse',exact:true})).toHaveCount(0)
 })
 test('Areas retain responsive controls and old Sections links open optional cultivation groups in the Farm plan', async ({ page }) => {
@@ -139,11 +150,12 @@ test('Areas retain responsive controls and old Sections links open optional cult
   const cultivation=page.getByRole('region',{name:'Cultivation',exact:true})
   await expect(cultivation).toBeVisible()
   await expect(cultivation.getByRole('combobox',{name:'Area crop profile',exact:true})).toHaveValue('tomato')
-  await expect(cultivation.getByLabel('New group name')).toBeVisible()
-  const groupsButton=page.getByRole('button',{name:'Growing groups',exact:true})
+  await expect(cultivation.getByLabel('New group name')).toBeHidden()
+  const groupsButton=page.getByRole('button',{name:'Crop profile',exact:true})
   await groupsButton.click()
   await expect(cultivation).toHaveCount(0)
   await groupsButton.click()
+  await cultivation.locator('summary').filter({hasText:'Growing groups (optional)'}).click()
   await expect(cultivation.getByLabel('New group name')).toBeVisible()
   await expect(cultivation.getByLabel('Group',{exact:true})).toHaveValue('Tomato zone')
   await expect(cultivation.locator('form').filter({has:page.getByLabel('Group',{exact:true})}).getByRole('combobox',{name:'Crop profile',exact:true})).toHaveValue('tomato')
