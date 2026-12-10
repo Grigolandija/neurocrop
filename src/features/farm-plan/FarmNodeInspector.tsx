@@ -9,10 +9,12 @@ export default function FarmNodeInspector({onSavePlan,dirty,object,map,context,l
   const sensor=object.metadata.sensor!,node=context?.nodes.find(n=>n.devEui?.toLowerCase()===sensor.devEui?.toLowerCase()) || sensor
   const canManage=['owner','admin','technician'].includes(useContext(WorkspaceRole))
   const height=node.installationHeightM
-  const [text,setText]=useState(height==null ? '' : String(height)),[busy,setBusy]=useState(false),[error,setError]=useState(''),[saved,setSaved]=useState(false)
+  const [heightDraft,setText]=useState<string|null>(null),[busy,setBusy]=useState(false),[error,setError]=useState(''),[saved,setSaved]=useState(false)
   const groups=context?.sections.filter(s=>!s.isAreaDefault) || []
   const initialGroup=node.sectionId===context?.cultivation?.defaultSectionId ? '' : node.sectionId || ''
-  const [group,setGroup]=useState(initialGroup)
+  const [groupDraft,setGroup]=useState<string|null>(null)
+  const text=heightDraft ?? (height==null ? '' : String(height))
+  const group=groupDraft ?? initialGroup
   const heightChanged=canManage && text!==(height==null ? '' : String(height))
   const locked=object.locked || map.layers.some(l=>l.id===object.layerId && l.locked)
   return <div className="nfa-node-inspector">
@@ -25,7 +27,7 @@ export default function FarmNodeInspector({onSavePlan,dirty,object,map,context,l
           planSaved=true
           if(group!==initialGroup)await onSection(sensor.devEui!,group)
           if(heightChanged)await onHeight(sensor.devEui!,text.trim()==='' ? null : Number(text))
-          setSaved(true)
+          setSaved(true);setText(null);setGroup(null)
         }catch(reason){
           const detail=reason instanceof Error ? reason.message : ''
           setError((planSaved ? (lt ? 'Vieta plane išsaugota. Patikrinkite grupę ir aukštį. ' : 'Drawing saved. Check the group and height. ') : '')+detail)

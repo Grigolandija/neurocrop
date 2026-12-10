@@ -95,6 +95,7 @@ test('a grower creates Areas, saves equipment and Node height, reloads, and open
     const height = Number(await heightField.inputValue()) === 1.75 ? '1.65' : '1.75'
     await heightField.fill(height)
     await nodeInspector.getByRole('button', { name: 'Save node location', exact: true }).click()
+    await expect(nodeInspector.getByRole('status')).toHaveText('Location saved.')
     await expect(heightField).toHaveValue(height)
     await expect(save).toHaveText('Saved')
     farm = await get<SavedFarm>(page, '/farm-plan')

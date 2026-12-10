@@ -433,7 +433,7 @@ test('Farm plan keeps the Node list open across placements and recentres a panne
   }
   await picker.getByRole('button',{name:'Section sensor 1 — Edit position and height',exact:true}).click()
   await expect(editor.locator('[data-type="sensor-node"]')).toHaveCount(3)
-  await expect(picker.getByRole('combobox')).toHaveValue('all')
+  await expect(picker.getByRole('combobox')).toHaveValue('area')
   const drawing=editor.locator('svg.nfa-canvas'), shape=drawing.locator('.nfa-shape')
   const box=(await drawing.boundingBox())!
   const start={x:box.x+12,y:box.y+25}

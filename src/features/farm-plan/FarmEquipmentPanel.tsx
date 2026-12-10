@@ -23,7 +23,7 @@ export default function FarmEquipmentPanel({onDragType,onShowPair,showNodeList=f
         }}><option value="">{lt ? 'Pasirinkite zonai priskirtą jutiklį' : 'Choose a node assigned to this area'}</option>
           {context?.nodes.filter(node=>node.devEui && !map.objects.some(o=>o.metadata.sensor?.devEui?.toLowerCase()===node.devEui!.toLowerCase())).map(node=>
             <option key={node.devEui} value={node.devEui}>{node.displayName || node.nodeId || node.devEui}</option>)}
-        </select></label> : object.metadata.sensor?.devEui ? <FarmNodeInspector onSavePlan={onSavePlan} dirty={dirty} key={`${object.id}-${context?.nodes.find(n=>n.devEui===object.metadata.sensor?.devEui)?.installationConfirmedAt || ''}`} object={object} map={map} context={context} lt={lt} onUpdate={onUpdate} onHeight={onNodeHeight} onSection={onAssignSection} /> : <ObjectPropertiesPanel inspector={inspector} map={map} selected={[object]} onUpdate={onUpdate} onAlign={()=>{}} language={language} onSelect={onSelect} />}
+        </select></label> : object.metadata.sensor?.devEui ? <FarmNodeInspector onSavePlan={onSavePlan} dirty={dirty} key={object.id} object={object} map={map} context={context} lt={lt} onUpdate={onUpdate} onHeight={onNodeHeight} onSection={onAssignSection} /> : <ObjectPropertiesPanel inspector={inspector} map={map} selected={[object]} onUpdate={onUpdate} onAlign={()=>{}} language={language} onSelect={onSelect} />}
     </> : tab==='equipment' ? <>
       <ObjectLibraryPanel onDragType={onDragType} compact language={language} onAdd={type=>onAdd(type)} />
       <div className="nfa-library-options">

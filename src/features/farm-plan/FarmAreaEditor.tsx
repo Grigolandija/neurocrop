@@ -158,6 +158,8 @@ export default function FarmAreaEditor({readOnly=false,onSavePlan,dirty,historyR
     event.stopPropagation();event.preventDefault();event.currentTarget.focus({preventScroll:true})
     if(mode==='equipment'){
       if(!isolated){chooseArea(id);return}
+      const target=plan.areas.find(item=>item.id===id)
+      if(target)setCamera({selection:id,view:centerOnArea(view,zoneBounds(target))})
       if(readOnly)return
       setSelectedObject(null)
       if(panel==='object')setPanel(null)
