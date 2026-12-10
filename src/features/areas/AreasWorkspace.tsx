@@ -1,7 +1,7 @@
 import { translateInterfaceText as tx, useInterfaceLanguage } from '../../i18n'
 import { getMetricDefinition } from '../../domain/metricRegistry'
 import { WorkspaceRole } from '../../state/workspaceRole'
-import { useContext, useEffect, useMemo, useState } from 'react'
+import { useContext, useEffect, useMemo, useRef, useState } from 'react'
 import { useLocation, useNavigate } from 'react-router'
 import AreaEditDialog from './AreaEditDialog'
 import AreaGroupActions from './AreaGroupActions'
@@ -161,7 +161,9 @@ function errorMessage(error: unknown, fallback: string) {
 export default function AreasWorkspace() {
   const lt = useInterfaceLanguage().language === 'lt'
   const [editArea, setEditArea] = useState<AreaRow | null>(null)
-  const canEdit = ['owner', 'admin', 'grower'].includes(useContext(WorkspaceRole))
+  const role = useContext(WorkspaceRole)
+  const canEdit = ['owner', 'admin', 'grower'].includes(role)
+  const canManageNodes = ['owner', 'admin', 'technician'].includes(role)
   const location = useLocation()
   const navigate = useNavigate()
   const greenhouseMapBeta = window.NEUROCROP_CONFIG?.greenhouseMapBeta === true
@@ -170,13 +172,12 @@ export default function AreasWorkspace() {
   const [status, setStatus] = useState<'loading' | 'ready' | 'error'>('loading')
   const [error, setError] = useState('')
   const [feedback, setFeedback] = useState<Feedback>(null)
-  const [groupAreaId, setGroupAreaId] = useState<string | null>(null)
   const [modalError, setModalError] = useState('')
   const [refreshToken, setRefreshToken] = useState(0)
   const [query, setQuery] = useState('')
   const [healthFilter, setHealthFilter] = useState<HealthFilter>('all')
   const [sort, setSort] = useState<SortMode>('name')
-  const [menuId, setMenuId] = useState<string | null>(null)
+  const confirmation = useRef<HTMLDialogElement>(null)
   const [deleteState, setDeleteState] = useState<DeleteState | null>(null)
   const [busy, setBusy] = useState(false)
   const workspaceReady = workspaceAccess.stage === 'ready'
@@ -250,12 +251,13 @@ export default function AreasWorkspace() {
     return () => { cancelled = true }
   }, [location.pathname, refreshToken])
 
+  const deletingId = deleteState?.id
   useEffect(() => {
-    if (!menuId) return
-    const close = () => setMenuId(null)
-    window.addEventListener('click', close)
-    return () => window.removeEventListener('click', close)
-  }, [menuId])
+    const dialog = confirmation.current
+    if (!deletingId || !dialog) return
+    dialog.showModal()
+    return () => dialog.close()
+  }, [deletingId])
 
   const summary = useMemo(() => ({
     sections: areas.reduce((sum, area) => sum + area.sectionCount, 0),
@@ -280,14 +282,9 @@ export default function AreasWorkspace() {
     navigate('/farm-plan?add=1')
   }
 
-  function openEdit(area: AreaRow, groups = false) {
-    setGroupAreaId(groups ? area.id : null)
-    setMenuId(null)
-    setEditArea(area)
-  }
 
   async function deleteArea() {
-    if (!deleteState) return
+    if (!deleteState || busy || !canEdit) return
     setBusy(true)
     setModalError('')
     try {
@@ -295,6 +292,7 @@ export default function AreasWorkspace() {
       await workspaceAccess.refresh()
       setFeedback({ tone: 'success', message: deleteState.keepSections ? 'Area deleted. Its growing groups are now unassigned.' : 'Area and its growing groups were deleted.' })
       setDeleteState(null)
+      setEditArea(null)
       setRefreshToken((value) => value + 1)
     } catch (deleteError) {
       setModalError(errorMessage(deleteError, 'Area could not be deleted.'))
@@ -303,10 +301,6 @@ export default function AreasWorkspace() {
     }
   }
 
-  function addSection(area: AreaRow) {
-    setMenuId(null)
-    openEdit(area, true)
-  }
 
 
   const edited = areas.find(row => row.id === editArea?.id) ?? editArea
@@ -316,7 +310,11 @@ export default function AreasWorkspace() {
       action={<div className="nc-areas-head-actions"><button type="button" className="nc-areas-button" onClick={()=>navigate('/farm-plan')}><i className="fa-solid fa-draw-polygon" />{tx('Farm plan')}</button>{canEdit && <button type="button" className="nc-areas-button primary" onClick={openCreate}><i className="fa-solid fa-plus" aria-hidden="true" />{tx('Create area')}</button>}</div>} />
 
     {canEdit && edited && editArea && <AreaEditDialog key={editArea.id} areaId={editArea.id} name={editArea.name} onClose={() => setEditArea(null)}
-      showGroups={groupAreaId === editArea.id} groupsLabel={(lt ? 'Auginimo grupės (nebūtina)' : 'Growing groups (optional)') + ' · ' + edited.sectionCount}
+      onDelete={() => {
+        setModalError('')
+        setDeleteState({id: edited.id, name: edited.name, sectionCount: edited.sectionCount, keepSections: true})
+      }}
+      groupsLabel={(lt ? 'Auginimo grupės (nebūtina)' : 'Growing groups (optional)') + ' · ' + edited.sectionCount}
       groups={<section className="nc-area-group-panel" aria-label={`${tx("Growing groups")} · ${edited.name}`}>
             {edited.sections.length > 0 && <p>{edited.sections.map(group => group.name).join(', ')}</p>}
             <AreaGroupActions area={edited} onAssigned={() => setRefreshToken(value => value + 1)} onCreate={async name => {
@@ -352,33 +350,23 @@ export default function AreasWorkspace() {
       {status === 'ready' && areas.length && !visibleAreas.length ? <div className="nc-areas-empty compact"><i className="fa-solid fa-filter-circle-xmark" /><h2>{tx("No matching areas")}</h2><p>{tx("Clear the search or health filter to see the full directory.")}</p><button type="button" onClick={() => { setQuery(''); setHealthFilter('all') }}>{tx("Clear filters")}</button></div> : null}
 
       {status === 'ready' && visibleAreas.length ? <div className="nc-area-list">
-        <div className="nc-area-list-head"><span>{tx("Area")}</span><span>{lt ? 'Auginimo profilis' : 'Crop profile'}</span><span>{lt ? 'Jutikliai' : 'Sensors'}</span><span>{tx("Health")}</span><span>{tx("Area Map")}</span><span /></div>
+        <div className="nc-area-list-head"><span>{tx("Area")}</span><span>{lt ? 'Auginimo profilis' : 'Crop profile'}</span><span>{lt ? 'Jutikliai' : 'Sensors'}</span><span>{tx("Health")}</span><span>{tx("Area Map")}</span></div>
         {visibleAreas.map((area) => <article key={area.id}>
           <div className="nc-area-row">
             <div className="nc-area-identity"><div className="nc-area-name">
               <span className="nc-area-glyph"><i className={`fa-solid ${kindIcon(area.kind)}`} /></span>
               <span><strong>{area.name}</strong><small>{[area.kind,area.location].filter(Boolean).join(" · ")}</small></span>
-            </div>{canEdit && <button className="nc-rename-toggle" type="button" aria-label={(lt ? 'Redaguoti zoną' : 'Edit area') + ' · ' + area.name} onClick={() => openEdit(area)}><i className="fa-solid fa-pen" aria-hidden="true" />{lt ? 'Redaguoti' : 'Edit'}</button>}</div>
+            </div>{canEdit && <button className="nc-rename-toggle" type="button" aria-label={(lt ? 'Redaguoti zoną' : 'Edit area') + ' · ' + area.name} onClick={() => setEditArea(area)}><i className="fa-solid fa-pen" aria-hidden="true" />{lt ? 'Redaguoti' : 'Edit'}</button>}</div>
             <span className="nc-area-kind">{area.profileLabel || (lt ? 'Nepasirinktas' : 'Not selected')}</span>
             <span className="nc-area-coverage">{area.nodeCount > 0
               ? <button type="button" className="nc-area-nodes-link" disabled={!workspaceReady} onClick={() => navigate('/nodes?area=' + encodeURIComponent(area.id))}>{sensorSummary(area, lt)}</button>
-              : sensorSummary(area, lt)}</span>
+              : <>{sensorSummary(area, lt)}{area.nodeDataAvailable && canManageNodes && <button type="button" className="nc-area-nodes-link" disabled={!workspaceReady}
+                  onClick={() => navigate('/nodes?area=' + encodeURIComponent(area.id) + '&register=1')}>{lt ? 'Pridėti jutiklį' : 'Add sensor'}</button>}</>}</span>
             <AreaHealth area={area} lt={lt} />
             <div className="nc-area-map-state" data-state={area.mapConfigured ? 'active' : 'setup'}>
               <span><i />{area.mapConfigured ? tx("Active") : tx("Setup required")}</span>
               {greenhouseMapBeta ? <button type="button" onClick={() => navigate(`/farm-plan?area=${encodeURIComponent(area.id)}&layout=1`)}>{tx("Open Area Map")}</button> : null}
               {area.mapEnabled && area.mapConfigured ? <button type="button" disabled={!workspaceReady} onClick={() => navigate(`/greenhouse-live?area=${encodeURIComponent(area.id)}`)} aria-label={`${tx('3D layout')}: ${area.name}`}><i className="fa-solid fa-cube" /> 3D</button> : null}
-            </div>
-            <div className="nc-area-actions">
-              <button type="button" onClick={(event) => { event.stopPropagation(); setMenuId(menuId === area.id ? null : area.id) }} aria-label={`Actions for ${area.name}`} aria-expanded={menuId === area.id}><i className="fa-solid fa-ellipsis-vertical" /></button>
-              {menuId === area.id ? <div onClick={(event) => event.stopPropagation()}>
-                {canEdit && <button type="button" onClick={() => openEdit(area)}><i className="fa-solid fa-pen" />{tx("Edit area")}</button>}
-                {canEdit && <button type="button" onClick={() => addSection(area)}><i className="fa-solid fa-plus" />{tx("Add growing group")}</button>}
-                {area.mapEnabled && area.mapConfigured ? <button type="button" disabled={!workspaceReady} onClick={() => navigate(`/greenhouse-live?area=${encodeURIComponent(area.id)}`)}><i className="fa-solid fa-cube" />{tx('3D layout')}</button> : null}
-                {greenhouseMapBeta ? <button type="button" onClick={() => navigate(`/farm-plan?area=${encodeURIComponent(area.id)}&layout=1`)}><i className="fa-solid fa-draw-polygon" />{tx("Open Area Map")}</button> : null}
-                <button type="button" disabled={!workspaceReady} onClick={() => navigate('/nodes?area=' + encodeURIComponent(area.id))}><i className="fa-solid fa-microchip" />{tx("Manage nodes")}</button>
-                {canEdit && <button type="button" className="danger" onClick={() => { setMenuId(null); setModalError(''); setDeleteState({ id: area.id, name: area.name, sectionCount: area.sectionCount, keepSections: true }) }}><i className="fa-solid fa-trash" />{tx("Delete area")}</button>}
-              </div> : null}
             </div>
           </div>
         </article>)}
@@ -387,13 +375,15 @@ export default function AreasWorkspace() {
         onReset={query || healthFilter !== 'all' ? () => { setQuery(''); setHealthFilter('all') } : undefined} /> : null}
     </section>
 
-    {deleteState ? <ModalPortal><div className="nc-areas-modal-backdrop" onMouseDown={(event) => { if (event.target === event.currentTarget && !busy) setDeleteState(null) }}><section className="nc-areas-modal danger" role="dialog" aria-modal="true" aria-labelledby="nc-area-delete-title">
+    {canEdit && deleteState ? <ModalPortal><dialog ref={confirmation} className="nc-areas-modal-backdrop" aria-labelledby="nc-area-delete-title"
+      onCancel={event => {event.preventDefault(); if (!busy) setDeleteState(null)}}
+      onClick={event => {if (event.target === event.currentTarget && !busy) setDeleteState(null)}}><section className="nc-areas-modal danger">
       <header><div><p>{tx("Destructive action")}</p><h2 id="nc-area-delete-title">{tx("Delete “")}{deleteState.name}”?</h2><span>{tx("This removes the area from the workspace. Choose what happens to its sections.")}</span></div>{canEdit && <button type="button" onClick={() => setDeleteState(null)} disabled={busy} aria-label={tx("Close")}><i className="fa-solid fa-xmark" /></button>}</header>
       {modalError ? <div className="nc-areas-modal-error" role="alert"><i className="fa-solid fa-triangle-exclamation" />{modalError}</div> : null}
       <div className="nc-area-delete-choice">
         {deleteState.sectionCount ? <><label><input type="radio" checked={deleteState.keepSections} onChange={() => setDeleteState({ ...deleteState, keepSections: true })} /><span><strong>{tx("Keep")} {deleteState.sectionCount} {tx("groups")}</strong><small>{tx("Growing groups become unassigned and can be moved to another Area.")}</small></span></label><label><input type="radio" checked={!deleteState.keepSections} onChange={() => setDeleteState({ ...deleteState, keepSections: false })} /><span><strong>{tx("Delete Area and growing groups")}</strong><small>{tx("This permanently removes all growing groups in the Area.")}</small></span></label></> : <p>{tx("This Area has no optional growing groups.")}</p>}
       </div>
       <footer>{canEdit && <button type="button" className="nc-areas-button secondary" onClick={() => setDeleteState(null)} disabled={busy}>{tx("Cancel")}</button>}<button type="button" className="nc-areas-button danger" onClick={deleteArea} disabled={busy}>{busy ?tx("Deleting…") :tx("Delete area")}</button></footer>
-    </section></div></ModalPortal> : null}
+    </section></dialog></ModalPortal> : null}
   </div>
 }

@@ -8,7 +8,7 @@ export type ProfileChoice = {id: string; name: string}
 type Props = {
   groups?: ReactNode
   groupsLabel?: string
-  showGroups?: boolean
+  onDelete?: () => void
   areaId?: string
   name: string
   onRename: (next: string, previous: string) => Promise<void>
@@ -16,7 +16,7 @@ type Props = {
   onClose: () => void
 }
 
-export default function AreaEditDialog({areaId, groups, groupsLabel, showGroups, name, onRename, onProfileSaved, onClose}: Props) {
+export default function AreaEditDialog({areaId, groups, groupsLabel, onDelete, name, onRename, onProfileSaved, onClose}: Props) {
   const lt = useInterfaceLanguage().language === 'lt'
   const title = areaId ? (lt ? 'Redaguoti zoną' : 'Edit area') : (lt ? 'Pervadinti zoną' : 'Rename area')
   const dialog = useRef<HTMLDialogElement>(null)
@@ -98,8 +98,8 @@ export default function AreaEditDialog({areaId, groups, groupsLabel, showGroups,
       {areaId && loadState === 'error' && <p role="alert">{lt ? 'Nepavyko įkelti profilių.' : 'Could not load profiles.'} <button type="button" onClick={()=>{setLoadState('loading');setRetry(value=>value+1)}}>{lt ? 'Bandyti dar kartą' : 'Retry'}</button></p>}
       {error && <p role="alert">{error}</p>}
       </form>
-      {groups && <details className="nc-area-optional-groups" open={showGroups || undefined}><summary>{groupsLabel}</summary>{groups}</details>}
-      <footer><button type="button" disabled={saving} onClick={onClose}>{lt ? 'Atšaukti' : 'Cancel'}</button><button type="submit" form="nc-area-details-form" disabled={saving || !nextName || (!nameChanged && !profileChanged)}>{saving ? (lt ? 'Saugoma…' : 'Saving…') : lt ? 'Išsaugoti' : 'Save'}</button></footer>
+      {groups && <details className="nc-area-optional-groups"><summary>{groupsLabel}</summary>{groups}</details>}
+      <footer>{onDelete && <button type="button" className="nc-area-delete-trigger" disabled={saving} onClick={onDelete}>{lt ? 'Ištrinti zoną' : 'Delete area'}</button>}<button type="button" disabled={saving} onClick={onClose}>{lt ? 'Atšaukti' : 'Cancel'}</button><button type="submit" form="nc-area-details-form" disabled={saving || !nextName || (!nameChanged && !profileChanged)}>{saving ? (lt ? 'Saugoma…' : 'Saving…') : lt ? 'Išsaugoti' : 'Save'}</button></footer>
     </article>
   </dialog>,document.body)
 }

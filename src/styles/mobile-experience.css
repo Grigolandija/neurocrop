@@ -208,22 +208,6 @@
     font-size: var(--type-h4);
   }
 
-  .designer-app .nc-area-actions {
-    grid-column: 2;
-    grid-row: 1;
-    min-width: 44px;
-    min-height: 44px;
-  }
-
-  .designer-app .nc-area-actions > button {
-    width: var(--control-height-md);
-    height: var(--control-height-md);
-  }
-
-  .designer-app .nc-area-actions > div {
-    top: 46px;
-    right: 0;
-  }
 
   /* Directory view uses one useful row per Section. Full details remain in the
      expandable panel; Coverage keeps its own internal horizontal scroller. */
