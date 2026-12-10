@@ -16,6 +16,8 @@ async function setup(page: Page, role = 'owner') {
     { id: 'trial-zone', name: 'Trial zone', areaId: 'trial', profileId: 'missing', reportingCount: 0 },
   ]
   const farmAreas = areas.map((area,index)=>({id:area.id,name:area.name,kind:'room',height:3,polygon:[{xM:index*10,yM:0},{xM:index*10+8,yM:0},{xM:index*10+8,yM:5},{xM:index*10,yM:5}]}))
+  let revision=1
+  let farmDocument={version:2,name:'Test farm',dimensions:{widthM:50,lengthM:34},areas:farmAreas}
   const nodes = [
     { devEui: '0011223344556677', areaId: 'north', sectionId: 'tomato', name: 'NSN-000001', lastReceivedAt: now, transportStatus: 'live' },
     { devEui: '0011223344556688', areaId: 'south', sectionId: 'cucumber', name: 'NSN-000002', transportStatus: 'offline' },
@@ -26,7 +28,18 @@ async function setup(page: Page, role = 'owner') {
     let data: unknown = {}
     if (path === '/auth/me') data = { user: { id: 'structure-user', email: 'test@example.test', name: 'Test', role, organizationId: 'test' } }
     if (path === '/areas') data = { areas:areas.map(a=>({...a,crop_profile:profilesByArea[a.id]})) }
-    if (path === '/farm-plan') data = {draftScope:'test:structure-user',revision:1,updatedAt:now,plan:{version:2,name:'Test farm',dimensions:{widthM:50,lengthM:34},areas:farmAreas},areas,layouts:[],permissions:{canEdit:true}}
+    if (path === '/farm-plan') {
+      if(route.request().method()==='PATCH'){
+        farmDocument=route.request().postDataJSON().plan
+        revision++
+        for(const a of farmDocument.areas)if(!areas.some(old=>old.id===a.id))areas.push({id:a.id,name:a.name,kind:a.kind,location:''})
+      }
+      data={draftScope:'test:structure-user',revision,updatedAt:now,plan:farmDocument,areas,layouts:[],permissions:{canEdit:role!=='viewer'},capabilities:{replaceDrawing:true}}
+    }
+    if(path==='/nodes/claim' && route.request().method()==='POST'){
+      const claim=route.request().postDataJSON()
+      nodes.push({devEui:claim.devEui,areaId:claim.areaId,sectionId:'',name:claim.devEui,transportStatus:'offline'})
+    }
     if (path === '/sections' && route.request().method()==='POST') {
       const body=route.request().postDataJSON()
       const newGroup={id:'new-group',name:body.name,areaId:body.areaId,profileId:'',reportingCount:0}
@@ -241,4 +254,97 @@ test('Areas retain responsive controls and old Sections links open optional cult
   await page.evaluate(() => window.scrollTo(0, 0))
   await page.screenshot({ path: test.info().outputPath('neurocrop-areas-redesign-compact.png'), animations: 'disabled' })
   expect(errors).toEqual([])
+})
+
+test('plan file operations preview counts, undo imports and restore a downloaded draft',async({page})=>{
+  await setup(page)
+  await page.goto('/farm-plan')
+  const menu=page.getByText('Plan file',{exact:true})
+  const button=(name:string)=>page.getByRole('button',{name,exact:true})
+  const shapes=page.locator('.nfa-shape')
+  await menu.click()
+  const download=page.waitForEvent('download')
+  await button('Export plan').click()
+  const path=await (await download).path()
+  await page.getByLabel('Farm plan file').setInputFiles(path!)
+  await expect(page.getByRole('dialog')).toContainText('3 → 6')
+  await button('Add to plan').click()
+  await expect(shapes).toHaveCount(6)
+  await button('Undo').click()
+  await expect(shapes).toHaveCount(3)
+  await button('Redo').click()
+  await expect(shapes).toHaveCount(6)
+  await button('Area list').click()
+  const backup=page.waitForEvent('download')
+  await button('Download draft').click()
+  const backupPath=await (await backup).path()
+  await button('Discard my changes').click()
+  await page.goto('/farm-plan')
+  await expect(shapes).toHaveCount(3)
+  await menu.click()
+  const chooser=page.waitForEvent('filechooser')
+  await button('Restore draft').click()
+  await (await chooser).setFiles(backupPath!)
+  await expect(page.getByRole('dialog')).toContainText('3 → 6')
+  await button('Restore').click()
+  await expect(shapes).toHaveCount(6)
+})
+test('new area is saved with its size, registration keeps the room and search keeps its filter',async({page})=>{
+  await setup(page)
+  await page.goto('/farm-plan')
+  const btn=(name:string)=>page.getByRole('button',{name,exact:true})
+  await page.getByTitle('Add Area',{exact:true}).click()
+  const modal=page.getByRole('dialog',{name:'New area'})
+  await modal.getByLabel('Area name').fill('Propagation')
+  await modal.getByRole('combobox',{name:'Type',exact:true}).selectOption('greenhouse')
+  await modal.getByLabel('Width, m').fill('9')
+  await modal.getByRole('button',{name:'Create and open area'}).click()
+  await expect(modal).toBeHidden()
+  const area=page.getByLabel('Selected Area')
+  const id=await area.inputValue()
+  await expect(area.locator('option:checked')).toHaveText('Propagation')
+  await expect(page.getByRole('region',{name:'Area properties'}).getByLabel('Width, m')).toHaveValue('9')
+  await btn('Nodes').last().click()
+  const picker=page.locator('.nfa-node-picker')
+  await picker.getByLabel('Node filter').selectOption('height')
+  await picker.getByRole('searchbox').fill('unknown')
+  await expect(picker.getByLabel('Node filter')).toHaveValue('height')
+  await picker.getByRole('button',{name:'Register new node'}).click()
+  const reg=page.getByRole('dialog',{name:'Register node'})
+  await reg.getByLabel('DevEUI').fill('0011223344556699')
+  const req=page.waitForRequest(r=>r.method()==='POST' && r.url().endsWith('/nodes/claim'))
+  await reg.getByRole('button',{name:'Register',exact:true}).click()
+  expect((await req).postDataJSON().areaId).toBe(id)
+  await expect(reg).toBeHidden()
+  await expect(page).toHaveURL(/\/farm-plan$/)
+  await expect(picker.getByRole('button',{name:/0011223344556699.*Place in drawing/})).toBeVisible()
+})
+test('viewers can inspect a 2D room and switch to 3D without edit controls',async({page})=>{
+  await setup(page,'viewer')
+  await page.goto('/farm-plan')
+  await expect(page.locator('.nfa-shape')).toHaveCount(3)
+  await page.locator('.nfa-shape').first().click()
+  await expect(page.locator('.nfa-shape')).toHaveCount(1)
+  await expect(page.locator('.nfa-command-bar')).toHaveCount(0)
+  await page.getByRole('button',{name:'3D preview'}).click()
+  await expect(page.locator('.nfa-3d-view')).toBeVisible()
+  await page.getByRole('button',{name:'2D drawing'}).click()
+  await expect(page.getByRole('button',{name:'Fit Area'})).toBeVisible()
+})
+test('placing equipment keeps the library open and duplication and measurements follow selection',async({page})=>{
+  await setup(page);await page.goto('/farm-plan')
+  await page.getByLabel('Selected Area').selectOption('north')
+  const btn=(name:string)=>page.getByRole('button',{name,exact:true})
+  await btn('Equipment').click()
+  const library=page.getByRole('group',{name:'Add an object'})
+  await library.getByRole('button',{name:'Growing table',exact:true}).click()
+  await page.locator('svg.nfa-canvas').press('Enter')
+  await expect(library).toBeVisible()
+  await expect(page.locator('.nfa-measure-value')).toHaveCount(3)
+  await btn('All dimensions').click()
+  expect(await page.locator('.nfa-measure-value').count()).toBeGreaterThan(3)
+  await btn('Duplicate').click()
+  await expect(page.locator('.nfa-gear [data-type="growing-table"]')).toHaveCount(2)
+  await btn('Undo').click()
+  await expect(page.locator('.nfa-gear [data-type="growing-table"]')).toHaveCount(1)
 })

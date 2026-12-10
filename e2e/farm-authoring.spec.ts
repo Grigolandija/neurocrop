@@ -48,7 +48,7 @@ test('a grower creates Areas, saves equipment and Node height, reloads, and open
     await editor.getByTitle('Add Area', { exact: true }).click()
     const newArea = page.getByRole('dialog',{name:'New area'})
     await newArea.getByLabel('Area name').fill('Propagation room')
-    await newArea.getByRole('button',{name:'Continue to plan'}).click()
+    await newArea.getByRole('button',{name:'Create and open area'}).click()
     await properties.getByRole('tab', { name: 'Dimensions', exact: true }).click()
     await enterNumber(page, 'Height, m', '4')
     await save.click()
@@ -61,6 +61,7 @@ test('a grower creates Areas, saves equipment and Node height, reloads, and open
 
     await editor.getByRole('button', { name: 'Equipment', exact: true }).click()
     await page.getByRole('group', { name: 'Add an object', exact: true }).getByRole('button', { name: 'Growing table', exact: true }).click()
+    await editor.locator('svg.nfa-canvas').press('Enter')
     await editor.getByRole('button', { name: 'Properties', exact: true }).click()
     await object.getByLabel('Width m', { exact: true }).fill('2')
     await object.getByLabel('Width m', { exact: true }).press('Enter')
@@ -77,6 +78,7 @@ test('a grower creates Areas, saves equipment and Node height, reloads, and open
 
     await editor.getByRole('button', { name: 'Equipment', exact: true }).click()
     await page.getByRole('group', { name: 'Add an object', exact: true }).getByRole('button', { name: 'Lamp', exact: true }).click()
+    await editor.locator('svg.nfa-canvas').press('Enter')
     await editor.getByRole('button', { name: 'Properties', exact: true }).click()
     await object.getByRole('tab', { name: 'Mounting', exact: true }).click()
     await object.getByRole('combobox').selectOption('ceiling')
@@ -92,9 +94,8 @@ test('a grower creates Areas, saves equipment and Node height, reloads, and open
     const heightField = nodeInspector.getByLabel('Height above floor, m', { exact:true })
     const height = Number(await heightField.inputValue()) === 1.75 ? '1.65' : '1.75'
     await heightField.fill(height)
-    await nodeInspector.getByRole('button', { name: 'Save height', exact: true }).click()
+    await nodeInspector.getByRole('button', { name: 'Save node location', exact: true }).click()
     await expect(heightField).toHaveValue(height)
-    await save.click()
     await expect(save).toHaveText('Saved')
     farm = await get<SavedFarm>(page, '/farm-plan')
     const layout = farm.layouts.find(layout => layout.areaId === areaId)!.map
@@ -106,8 +107,8 @@ test('a grower creates Areas, saves equipment and Node height, reloads, and open
 
     await editor.getByTitle('Add Area', { exact: true }).click()
     await newArea.getByLabel('Area name').fill('Second room')
-    await newArea.getByRole('button',{name:'Continue to plan'}).click()
-    await save.click()
+    await newArea.getByRole('button',{name:'Create and open area'}).click()
+    await expect(newArea).toBeHidden()
     await expect(save).toHaveText('Saved')
     farm = await get<SavedFarm>(page, '/farm-plan')
     created.push(...farm.plan.areas.filter(area => area.id !== areaId).map(area => area.id))
@@ -140,6 +141,7 @@ test('a grower creates Areas, saves equipment and Node height, reloads, and open
     await expect(scene).not.toHaveAttribute('data-isolated-area', areaId)
     await page.goto('/farm-plan')
     const download = page.waitForEvent('download')
+    await page.getByText('Plan file',{exact:true}).click()
     await page.getByRole('button', {name:'Export plan'}).click()
     const exportedPath = await (await download).path()
     expect(exportedPath).toBeTruthy()
@@ -154,7 +156,7 @@ test('a grower creates Areas, saves equipment and Node height, reloads, and open
     expect(appended.plan.areas).toHaveLength(4)
     created.push(...appended.plan.areas.map(area=>area.id))
     await file.setInputFiles(exportedPath!)
-    await dialog.getByRole('radio',{name:'Replace the entire plan'}).check()
+    await dialog.getByRole('radio',{name:'Replace the entire drawing'}).check()
     await dialog.getByRole('button',{name:'Replace drawing'}).click()
     await save.click()
     await expect(save).toHaveText('Saved')

@@ -2,7 +2,7 @@ import { useCallback,useLayoutEffect,useEffect, useState, useMemo, useRef } from
 import { useNavigate, useLocation } from 'react-router'
 import { useInterfaceLanguage } from '../../i18n'
 import { getDashboardState, setDashboardContext } from '../../state/dashboardStore'
-import FarmAreaEditor from './FarmAreaEditor'
+import FarmAreaEditor, {type FarmEditorHistory} from './FarmAreaEditor'
 import { useWorkspaceAccess } from '../../state/workspaceAccess'
 import { editableFarmPlan, validateFarmAreaPlan, farmPlanDocument, farmPlanSignature, farmPlanRepository, type FarmPlanDocument, type FarmPlanContext } from './farmPlanData'
 import FarmPlanScene from './FarmPlanScene'
@@ -30,6 +30,8 @@ export default function FarmPlanWorkspace(){
   const [loading,setLoading]=useState(true),[saving,setSaving]=useState(false),[retry,setRetry]=useState(0)
   const [unassignedNodes,setUnassignedNodes]=useState<AreaMapNode[]>([]),[inventoryError,setInventoryError]=useState('')
   const savingRef=useRef(false)
+  const history=useRef<FarmEditorHistory>(null)
+  const [editorEpoch,setEditorEpoch]=useState(0)
   const [draftError,setDraftError]=useState(''),[reloadRequested,setReloadRequested]=useState(false),[saveFailed,setSaveFailed]=useState(false),[pendingField,setPendingField]=useState(false)
   const [promptForArea, setPromptForArea] = useState(false)
   const cultivationRequest=location.pathname==='/farm-plan' && new URLSearchParams(location.search).get('cultivation')==='1' ? location.key : undefined
@@ -125,23 +127,24 @@ export default function FarmPlanWorkspace(){
     setPendingField(false);setReloadRequested(false);setLoading(true);setPlan(null);setContext(null);setMaps({});setBases({});setNodeContext(undefined);setNotice('');setError('');setSaveFailed(false);setDraftError('');setRetry(value=>value+1)
   }
   function downloadDraft(){
-    if(!plan)return
-    const url=URL.createObjectURL(new Blob([JSON.stringify({plan:farmPlanDocument(plan),layouts:Object.fromEntries(Object.entries(maps).map(([id,map])=>[id,storedFarmMap(map)]))},null,2)],{type:'application/json'}))
+    if(!plan || !context)return
+    const url=URL.createObjectURL(new Blob([JSON.stringify({format:'neurocrop-farm-draft',version:1,scope:context.draftScope,draft:{revision:expectedRevision,layoutBases:bases,replaceDrawing,selectedAreaId,plan:farmPlanDocument(plan),layouts:Object.fromEntries(Object.entries(maps).map(([id,map])=>[id,storedFarmMap(map)]))}},null,2)],{type:'application/json'}))
     const link=document.createElement('a');link.href=url;link.download='neurocrop-farm-draft.json';link.click();setTimeout(()=>URL.revokeObjectURL(url),1000)
   }
-  const inspect=(areaId:string)=>{setDashboardContext({areaId,sectionId:''});navigate('/?farmArea='+encodeURIComponent(areaId))}
-  async function save(){
-    if(!plan || !context?.permissions.canEdit || savingRef.current || expectedRevision!==context.revision)return false
-    if(!dirty)return true
-    const validation=validateFarmAreaPlan(plan);if(validation){setError(validation);setSaveFailed(true);return false}
+  async function save(candidate?:FarmPlanDocument,onDrawingCommitted?:()=>void){
+    const savingPlan=candidate ?? plan
+    if(!savingPlan || !context?.permissions.canEdit || savingRef.current || expectedRevision!==context.revision)return false
+    if(!dirty && !candidate)return true
+    const validation=validateFarmAreaPlan(savingPlan);if(validation){setError(validation);setSaveFailed(true);return false}
     savingRef.current=true;setSaving(true);setError('');setNotice('');setSaveFailed(false)
     try{
       if(replaceDrawing && !context.capabilities?.replaceDrawing)throw new Error(lt ? 'Norint pakeisti planą, reikia atnaujinti serverį.' : 'Update the server to enable plan replacement.')
-      await persistFarmWorkspace({plan,savedPlan:context.plan,maps,bases,baseline,revision:expectedRevision,
+      await persistFarmWorkspace({plan:savingPlan,savedPlan:context.plan,maps,bases,baseline,revision:expectedRevision,
         onBaseConfirmed:(id,revision)=>setBases(current=>({...current,[id]:{revision,signature:bases[id]?.signature || ''}})),
         savePlan:(document,revision)=>farmPlanRepository.save(document,revision,replaceDrawing),saveMap:areaMapRepository.save,enableMap:id=>neurocropApi.setAreaMapEnabled(id,true),
         onPlanSaved:(result,dirtyIds)=>{
-          setReplaceDrawing(false)
+          onDrawingCommitted?.()
+          setReplaceDrawing(false);history.current?.afterSave()
           setContext(current=>current ? {...current,...result} : current);setExpectedRevision(result.revision);setBaseline(farmPlanSignature(result.plan));setPlan(editableFarmPlan(result.plan))
           const layouts=(result.layouts || []).filter(l=>!dirtyIds.includes(l.areaId))
           setMaps(current=>({...current,...Object.fromEntries(layouts.map(l=>[l.areaId,l.map]))}))
@@ -155,8 +158,8 @@ export default function FarmPlanWorkspace(){
     finally{savingRef.current=false;setSaving(false)}
   }
   async function deleteArea(id:string){
-    if(!context?.permissions.canEdit || !plan || savingRef.current)throw new Error(lt ? 'Šiuo metu Area ištrinti negalima.' : 'This Area cannot be deleted right now.')
-    if(expectedRevision!==context.revision)throw new Error(lt ? 'Serveryje yra naujesnis planas. Prieš trindami Area atverkite serverio versiją; savo juodraštį galite atsisiųsti.' : 'The server has a newer plan. Download your draft, then load the server version before deleting an Area.')
+    if(!context?.permissions.canEdit || !plan || savingRef.current)throw new Error(lt ? 'Šiuo metu Zonos ištrinti negalima.' : 'This Area cannot be deleted right now.')
+    if(expectedRevision!==context.revision)throw new Error(lt ? 'Serveryje yra naujesnis planas. Prieš trindami zoną atverkite serverio versiją; savo juodraštį galite atsisiųsti.' : 'The server has a newer plan. Download your draft, then load the server version before deleting an Area.')
     savingRef.current=true;setSaving(true)
     try{
       // Use the existing deletion policy: retain Sections, Nodes and measurements.
@@ -169,8 +172,8 @@ export default function FarmPlanWorkspace(){
       setBaseline(farmPlanSignature(withoutArea(context.plan)))
       setSelectedAreaId(null);setNodeContext(undefined);setContextError('');setError('')
       if(getDashboardState().context.areaId===id)setDashboardContext({areaId:context.areas.find(a=>a.id!==id)?.id || '',sectionId:''})
-      setNotice(lt ? 'Area ištrinta. Sections, Nodes ir matavimai išsaugoti. Kiti neišsaugoti plano pakeitimai liko juodraštyje.' : 'Area deleted. Sections, Nodes and measurements were kept. Other unsaved plan edits remain in your draft.')
-      try{await workspaceAccess.refresh()}catch{setNotice(lt ? 'Area ištrinta. Kitų pakeitimų juodraštis išsaugotas; paskyros būklei atnaujinti perkraukite puslapį.' : 'Area deleted. Your other draft changes were kept; reload to refresh the workspace status.')}
+      setNotice(lt ? 'Zona ištrinta. Auginimo grupės, jutikliai ir matavimai išsaugoti. Kiti neišsaugoti plano pakeitimai liko juodraštyje.' : 'Area deleted. Sections, Nodes and measurements were kept. Other unsaved plan edits remain in your draft.')
+      try{await workspaceAccess.refresh()}catch{setNotice(lt ? 'Zona ištrinta. Kitų pakeitimų juodraštis išsaugotas; paskyros būklei atnaujinti perkraukite puslapį.' : 'Area deleted. Your other draft changes were kept; reload to refresh the workspace status.')}
     }finally{savingRef.current=false;setSaving(false)}
   }
   async function createSection(name:string,profile:string){
@@ -189,40 +192,40 @@ export default function FarmPlanWorkspace(){
       await areaMapRepository.assignNodeToSection(selectedAreaId,devEui,targetSectionId)
       const section=nodeContext.sections.find(s=>s.id===targetSectionId)
       setMaps(current=>{const map=current[selectedAreaId];return !map ? current : {...current,[selectedAreaId]:{...map,objects:map.objects.map(o=>o.metadata.sensor?.devEui?.toLowerCase()===devEui.toLowerCase() ? {...o,metadata:{...o.metadata,sensor:{...o.metadata.sensor,sectionId:targetSectionId,sectionName:section?.isAreaDefault ? undefined : section?.name}}} : o)}}})
-      setContextRetry(n=>n+1);setNotice(lt ? 'Node priskyrimas išsaugotas.' : 'Node assignment saved.')
+      setContextRetry(n=>n+1);setNotice(lt ? 'Jutiklio priskyrimas išsaugotas.' : 'Node assignment saved.')
     }catch(reason){setError(reason instanceof Error ? reason.message : 'Node assignment failed.');throw reason}
   }
   async function setNodeHeight(devEui:string,heightM:number|null){
     const area=plan?.areas.find(a=>a.id===selectedAreaId)
-    if(!area || nodeContext?.area.id!==area.id || !nodeContext.nodes.some(n=>n.devEui?.toLowerCase()===devEui.toLowerCase()) || savingRef.current)throw new Error(lt ? 'Pasirinkite šios Area Node.' : 'Select a Node belonging to this Area.')
+    if(!area || nodeContext?.area.id!==area.id || !nodeContext.nodes.some(n=>n.devEui?.toLowerCase()===devEui.toLowerCase()) || savingRef.current)throw new Error(lt ? 'Pasirinkite šios zonos jutiklį.' : 'Select a Node belonging to this Area.')
     const installationHeightCm=nodeHeightCentimetres(heightM,area.height)
     savingRef.current=true;setSaving(true)
     try{
       const result=await neurocropApi.updateNode(devEui,{installationHeightCm}) as {node:{installationHeightCm:number|null;installationHeightRecordedAt:string}}
       const changed=nodeContext.nodes.map(n=>n.devEui?.toLowerCase()===devEui.toLowerCase() ? {...n,installationHeightM:result.node.installationHeightCm==null ? undefined : result.node.installationHeightCm/100,installationConfirmedAt:result.node.installationHeightRecordedAt} : n)
       setNodeContext({...nodeContext,nodes:changed});setMaps(current=>refreshFarmNodeMetadata(current,changed))
-      setNotice(lt ? 'Node aukštis išsaugotas serveryje.' : 'Node height saved on server.')
+      setNotice(lt ? 'Jutiklio aukštis išsaugotas serveryje.' : 'Node height saved on server.')
       // Sensor-specific elevations remain authoritative (some inherit the Node height).
-      try{const fresh=await areaMapRepository.load(area.id);setNodeContext(fresh);setMaps(current=>refreshFarmNodeMetadata(current,fresh.nodes))}catch{setNotice(lt ? 'Node aukštis išsaugotas. Atskirų sensorių aukščius atnaujinkite perkrovę puslapį.' : 'Node height saved. Reload to refresh individual sensor heights.')}
+      try{const fresh=await areaMapRepository.load(area.id);setNodeContext(fresh);setMaps(current=>refreshFarmNodeMetadata(current,fresh.nodes))}catch{setNotice(lt ? 'Jutiklio aukštis išsaugotas. Atskirų sensorių aukščius atnaujinkite perkrovę puslapį.' : 'Node height saved. Reload to refresh individual sensor heights.')}
     }finally{savingRef.current=false;setSaving(false)}
   }
   async function connectNode(devEui:string,sectionId:string):Promise<AreaMapNode>{
     const node=unassignedNodes.find(n=>n.devEui===devEui),targetId=sectionId || nodeContext?.cultivation?.defaultSectionId,section=nodeContext?.sections.find(s=>s.id===targetId)
-    if(!node || !selectedAreaId || nodeContext?.area.id!==selectedAreaId || !section || savingRef.current)throw new Error(lt ? 'Pasirinkite laisvą Node ir Area.' : 'Choose an unassigned Node and an Area.')
+    if(!node || !selectedAreaId || nodeContext?.area.id!==selectedAreaId || !section || savingRef.current)throw new Error(lt ? 'Pasirinkite laisvą jutiklį ir zoną.' : 'Choose an unassigned Node and an Area.')
     savingRef.current=true;setSaving(true)
     try{
       await neurocropApi.updateNode(devEui,{areaId:selectedAreaId,sectionId:sectionId || null})
       const connected:AreaMapNode={...node,areaId:selectedAreaId,sectionId:section.id,sectionName:section.isAreaDefault ? undefined : section.name}
       setUnassignedNodes(current=>current.filter(n=>n.devEui!==devEui));setNodeContext(current=>current ? {...current,nodes:[...current.nodes,connected]} : current)
       setContext(current=>current ? {...current,areas:current.areas.map(a=>a.id===selectedAreaId ? {...a,nodeCount:(a.nodeCount || 0)+1} : a)} : current)
-      setNotice(lt ? 'Node priskirtas Area. Išsaugokite jo vietą plane.' : 'Node assigned to Area. Save its position in the plan.')
+      setNotice(lt ? 'Jutiklis priskirtas zonai. Išsaugokite jo vietą plane.' : 'Node assigned to Area. Save its position in the plan.')
       return connected
     }finally{savingRef.current=false;setSaving(false)}
   }
   async function saveCultivation(profile:string|null){
     if(!selectedAreaId || !nodeContext || savingRef.current)throw new Error('Area is not ready.')
     savingRef.current=true;setSaving(true)
-    try{await neurocropApi.saveAreaCultivation(selectedAreaId,profile);setNodeContext(current=>current?.cultivation ? {...current,cultivation:{...current.cultivation,cropProfile:profile}} : current);setContextRetry(n=>n+1);setNotice(lt ? 'Area auginimo profilis išsaugotas.' : 'Area crop profile saved.')}finally{savingRef.current=false;setSaving(false)}
+    try{await neurocropApi.saveAreaCultivation(selectedAreaId,profile);setNodeContext(current=>current?.cultivation ? {...current,cultivation:{...current.cultivation,cropProfile:profile}} : current);setContextRetry(n=>n+1);setNotice(lt ? 'Zonos auginimo profilis išsaugotas.' : 'Area crop profile saved.')}finally{savingRef.current=false;setSaving(false)}
   }
   async function editGrowingGroup(id:string,name:string,profile:string|null){
     if(!selectedAreaId || !nodeContext?.sections.some(s=>s.id===id && !s.isAreaDefault) || savingRef.current)throw new Error('Choose a growing group in this Area.')
@@ -231,24 +234,26 @@ export default function FarmPlanWorkspace(){
   }
   const saveState=saving ? 'saving' : context && expectedRevision!==context.revision ? 'conflict' : saveFailed && dirty ? 'error' : dirty ? 'dirty' : 'saved'
   const saveLabel=saveState==='saving' ? (lt ? 'Saugoma…' : 'Saving…') : saveState==='conflict' ? (lt ? 'Versijų konfliktas' : 'Version conflict') : saveState==='error' ? (lt ? 'Išsaugoti nepavyko' : 'Save failed') : saveState==='dirty' ? (lt ? 'Neišsaugota' : 'Unsaved') : (lt ? 'Išsaugota' : 'Saved')
-  const scene=plan && <FarmPlanScene plan={plan} maps={maps} areas={previewAreas} selectedAreaId={selectedAreaId} onAreaSelect={context?.permissions.canEdit ? setSelectedAreaId : inspect} />
   // Track edits in the bubble phase. A capture-phase state update can restore
   // a controlled input before React dispatches its onChange handler.
-  return <div className="nc-farm-plan" data-nc-react-workspace="farm-plan"><header className="nc-farm-heading"><div><h1>{lt ? 'Ūkio planas' : 'Farm plan'}</h1>{(!plan || !context?.permissions.canEdit || saveFailed || saveState==='conflict') && <span className="nc-farm-inline-status" data-dirty={dirty}>{loading ? (lt ? 'Kraunama…' : 'Loading…') : !plan ? (lt ? 'Plano įkelti nepavyko' : 'Could not load plan') : saveLabel}</span>}</div><div>{plan && context && <FarmPlanTransfer key={context.draftScope} canReplace={context.capabilities?.replaceDrawing===true} plan={plan} maps={maps} lt={lt} canEdit={context.permissions.canEdit}
+  return <div className="nc-farm-plan" data-nc-react-workspace="farm-plan"><header className="nc-farm-heading"><div><h1>{lt ? 'Ūkio planas' : 'Farm plan'}</h1>{(!plan || !context?.permissions.canEdit || saveFailed || saveState==='conflict') && <span className="nc-farm-inline-status" data-dirty={dirty}>{loading ? (lt ? 'Kraunama…' : 'Loading…') : !plan ? (lt ? 'Plano įkelti nepavyko' : 'Could not load plan') : saveLabel}</span>}</div><div>{plan && context && <FarmPlanTransfer key={context.draftScope} scope={context.draftScope} revision={context.revision} onRestore={draft=>{
+          setEditorEpoch(n=>n+1);setPlan(draft.plan);setMaps(draft.layouts);setBases(draft.layoutBases);setReplaceDrawing(!!draft.replaceDrawing);setExpectedRevision(draft.revision);setSelectedAreaId(draft.selectedAreaId);setError('');setSaveFailed(false);setNotice(lt ? 'Juodraštis atkurtas. Peržiūrėkite ir išsaugokite planą.' : 'Draft restored. Review and save the drawing.')
+        }} canReplace={context.capabilities?.replaceDrawing===true} plan={plan} maps={maps} lt={lt} canEdit={context.permissions.canEdit}
         disabled={saving || loading || expectedRevision!==context.revision}
         onImport={(next, layouts, mode)=>{
-          if(mode==='replace'){setReplaceDrawing(true);setMaps(layouts);setBases({})}
+          history.current?.recordImport()
+          if(mode==='replace'){setReplaceDrawing(true);setMaps(layouts)}
           else setMaps(previous=>({...previous,...layouts}))
           setPlan(next);setSelectedAreaId(null);setNodeContext(undefined);setError('');setSaveFailed(false)
-          setNotice(lt ? 'Peržiūrėkite importuotą brėžinį ir paspauskite „Išsaugoti“.' : 'Review your imported drawing, then select Save.')
-        }} />}{!selectedAreaId && <button type="button" onClick={()=>navigate('/areas')}>{lt ? 'Grįžti į Areas' : 'Back to Areas'}</button>}</div></header>
+          setNotice((lt ? 'Importuotos zonos: ' : 'Imported areas: ') + (mode==='replace' ? next.areas.length : next.areas.length-plan.areas.length))
+        }} />}{!selectedAreaId && <button type="button" onClick={()=>navigate('/areas')}>{lt ? 'Zonų sąrašas' : 'Area list'}</button>}</div></header>
     {error && <div className="nc-farm-feedback" role="alert"><span>{error}</span>{plan && <button type="button" onClick={downloadDraft}>{lt ? 'Atsisiųsti savo brėžinį' : 'Download your draft'}</button>}<button type="button" disabled={saving} onClick={()=>dirty ? setReloadRequested(true) : reloadServer()}>{lt ? 'Atverti serverio versiją' : 'Load server version'}</button><small>{lt ? 'Pirmiausia atsisiųskite juodraštį: serverio versija pakeis neišsaugotus pakeitimus.' : 'Download your draft first: loading the server version replaces unsaved changes.'}</small></div>}
     {draftError && <div className="nc-farm-feedback" role="alert"><span>{draftError}</span><button type="button" onClick={downloadDraft}>{lt ? 'Atsisiųsti juodraštį' : 'Download draft'}</button></div>}
-    <FarmNavigationGuard dirty={dirty} saving={saving} canSave={!!context?.permissions.canEdit && expectedRevision===context.revision} lt={lt} onSave={save} onPreserve={preserveDraft} onDownload={downloadDraft} />
+    <FarmNavigationGuard dirty={dirty} saving={saving} canSave={!!context?.permissions.canEdit && expectedRevision===context.revision} lt={lt} onSave={save} onPreserve={preserveDraft} onDiscard={()=>{if(context)writeFarmDraft(sessionStorage,context.draftScope,null)}} onDownload={downloadDraft} />
     {reloadRequested && <FarmUnsavedDialog lt={lt} mode="reload" busy={saving} canSave={false} onStay={()=>setReloadRequested(false)} onLeave={reloadServer} onSave={save} onDownload={downloadDraft} />}
     {notice && <p className="nc-farm-notice" role="status">{notice}<button type="button" onClick={()=>setNotice('')} aria-label={lt ? 'Uždaryti pranešimą' : 'Dismiss notification'}><i className="fa-solid fa-xmark" /></button></p>}
     {loading ? <div className="nc-farm-loading" role="status">{lt ? 'Kraunamas planas…' : 'Loading plan…'}</div> : context && plan ? <>
-      <div className="nc-farm-layout" data-readonly={!context.permissions.canEdit}>{context.permissions.canEdit ? <div inert={saving} onInput={event=>{if(event.target instanceof HTMLElement && event.target.closest('.gh-properties,.nfa-properties,.nfa-plan-settings,.nfa-context-tools'))setPendingField(true)}} onBlur={()=>setPendingField(false)}><FarmAreaEditor initialCreate={promptForArea} onCreateHandled={() => setPromptForArea(false)} viewMemory={viewMemory} plan={plan} layouts={maps} onChange={(next,layouts)=>{setPlan(next);setMaps(refreshFarmNodeMetadata(layouts,nodeContext?.nodes || []))}} areas={context.areas} selectedId={selectedAreaId} onSelect={setSelectedAreaId} renderScene={(isolatedAreaId,onAreaSelect)=><FarmPlanScene cameraMemory={viewMemory.scene} plan={plan} maps={maps} areas={previewAreas} selectedAreaId={selectedAreaId} isolatedAreaId={isolatedAreaId} onAreaSelect={onAreaSelect} />} saveError={error} saveAction={<button type="button" className="nc-farm-save" disabled={!dirty || saving || loading || expectedRevision!==context.revision} onClick={()=>void save()} title={!dirty ? (lt ? 'Visi pakeitimai išsaugoti' : 'All changes saved') : (lt ? 'Išsaugoti planą ir įrangą' : 'Save plan and equipment')}><i className={`fa-solid ${saving ? 'fa-spinner fa-spin' : !dirty ? 'fa-check' : 'fa-floppy-disk'}`} /><span>{saving ? (lt ? 'Saugoma…' : 'Saving…') : !dirty ? (lt ? 'Išsaugota' : 'Saved') : selectedAreaId && !savedSelectedId ? (lt ? 'Išsaugoti zoną' : 'Save area') : (lt ? 'Išsaugoti' : 'Save')}</span></button>} cultivationRequest={cultivationRequest} initialCultivation={new URLSearchParams(location.search).get('cultivation')==='1'} initialEquipment={new URLSearchParams(location.search).get('layout')==='1'} nodeContext={nodeContext} contextLoading={!!savedSelectedId && contextLoading} contextError={savedSelectedId ? contextError : ''} onGroupAssigned={()=>setContextRetry(n=>n+1)} onCreateSection={createSection} onCultivation={saveCultivation} onEditGroup={editGrowingGroup} onAssignSection={assignSection} onNodeHeight={setNodeHeight} unassignedNodes={unassignedNodes} inventoryError={inventoryError} onConnectNode={connectNode} onDeleteArea={deleteArea} /></div> : plan.areas.length ? scene : <p className="nc-farm-notice" role="status">{lt ? 'Ūkio planas dar neparuoštas. Pirmą zoną gali sukurti ūkio savininkas arba administratorius.' : 'The farm plan is not ready yet. Ask the farm owner or administrator to create the first Area.'}</p>}</div>
+      <div className="nc-farm-layout" data-readonly={!context.permissions.canEdit}>{(context.permissions.canEdit || plan.areas.length>0) ? <div inert={saving} onInput={event=>{if(event.target instanceof HTMLElement && event.target.closest('.gh-properties,.nfa-properties,.nfa-plan-settings,.nfa-context-tools'))setPendingField(true)}} onBlur={()=>setPendingField(false)}><FarmAreaEditor readOnly={!context.permissions.canEdit} onSavePlan={save} dirty={dirty} key={editorEpoch} historyRef={history} replaceDrawing={replaceDrawing} onHistoryMode={setReplaceDrawing} initialCreate={promptForArea} onCreateHandled={() => setPromptForArea(false)} viewMemory={viewMemory} plan={plan} layouts={maps} onChange={(next,layouts)=>{setPlan(next);setMaps(refreshFarmNodeMetadata(layouts,nodeContext?.nodes || []))}} areas={context.areas} selectedId={selectedAreaId} onSelect={setSelectedAreaId} renderScene={(isolatedAreaId,onAreaSelect)=><FarmPlanScene cameraMemory={viewMemory.scene} plan={plan} maps={maps} areas={previewAreas} selectedAreaId={selectedAreaId} isolatedAreaId={isolatedAreaId} onAreaSelect={onAreaSelect} />} saveError={error} saveAction={<button type="button" className="nc-farm-save" disabled={!dirty || saving || loading || expectedRevision!==context.revision} onClick={()=>void save()} title={!dirty ? (lt ? 'Visi pakeitimai išsaugoti' : 'All changes saved') : (lt ? 'Išsaugoti planą ir įrangą' : 'Save plan and equipment')}><i className={`fa-solid ${saving ? 'fa-spinner fa-spin' : !dirty ? 'fa-check' : 'fa-floppy-disk'}`} /><span>{saving ? (lt ? 'Saugoma…' : 'Saving…') : !dirty ? (lt ? 'Išsaugota' : 'Saved') : selectedAreaId && !savedSelectedId ? (lt ? 'Išsaugoti zoną' : 'Save area') : (lt ? 'Išsaugoti planą' : 'Save plan')}</span></button>} cultivationRequest={cultivationRequest} initialCultivation={new URLSearchParams(location.search).get('cultivation')==='1'} initialEquipment={new URLSearchParams(location.search).get('layout')==='1'} nodeContext={nodeContext} contextLoading={!!savedSelectedId && contextLoading} contextError={savedSelectedId ? contextError : ''} onGroupAssigned={()=>setContextRetry(n=>n+1)} onCreateSection={createSection} onCultivation={saveCultivation} onEditGroup={editGrowingGroup} onAssignSection={assignSection} onNodeHeight={setNodeHeight} unassignedNodes={unassignedNodes} inventoryError={inventoryError} onConnectNode={connectNode} onDeleteArea={deleteArea} /></div> : <p className="nc-farm-notice" role="status">{lt ? 'Ūkio planas dar neparuoštas. Pirmą zoną gali sukurti ūkio savininkas arba administratorius.' : 'The farm plan is not ready yet. Ask the farm owner or administrator to create the first Area.'}</p>}</div>
     </> : null}
   </div>
 }

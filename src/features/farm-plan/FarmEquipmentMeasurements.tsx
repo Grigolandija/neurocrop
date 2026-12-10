@@ -5,10 +5,10 @@ import type { SitePoint } from '../living-greenhouse/siteDemoModel'
 import type { DrawingView } from './farmAreaGeometry'
 import { equipmentWallClearances, wallClearanceEditable } from './farmEquipmentClearances'
 
-type Props = { object: GreenhouseObject; map: GreenhouseMap; origin: SitePoint; unit: number; view: DrawingView; lt: boolean; onDistance: (wallIndex: number, distanceM: number) => boolean }
+type Props = { allMeasures?:boolean; object: GreenhouseObject; map: GreenhouseMap; origin: SitePoint; unit: number; view: DrawingView; lt: boolean; onDistance: (wallIndex: number, distanceM: number) => boolean }
 type Measure = { key: string; from: SitePoint; to: SitePoint; anchor: SitePoint; label: string; description: string; wallIndex?: number; distanceM: number; editable: boolean }
 
-export default function FarmEquipmentMeasurements({ object, map, origin, unit, view, lt, onDistance }: Props) {
+export default function FarmEquipmentMeasurements({ object, map, origin, unit, view, lt, allMeasures=false, onDistance }: Props) {
   const [editing, setEditing] = useState<{ wallIndex: number; text: string; error: string } | null>(null)
   const [hovered, setHovered] = useState<number | null>(null)
   const input = useRef<HTMLInputElement>(null), opener = useRef<SVGGElement | null>(null)
@@ -27,7 +27,7 @@ export default function FarmEquipmentMeasurements({ object, map, origin, unit, v
     const to = translate(dimension.b, dimension.dx * unit * 20, dimension.dy * unit * 20)
     return { key: dimension.key, from, to, anchor: { xM: (from.xM + to.xM) / 2, yM: (from.yM + to.yM) / 2 }, label: `${format(dimension.value)} m`, description: dimension.name, distanceM: dimension.value, editable: false }
   })
-  const clearances = equipmentWallClearances(object, map).slice(0, 4)
+  const clearances = equipmentWallClearances(object, map).slice(0, allMeasures ? undefined : 1)
   for (const clearance of clearances) measures.push({
     key: `wall-${clearance.wallIndex}`, from: clearance.from, to: clearance.to,
     anchor: { xM: (clearance.from.xM + clearance.to.xM) / 2, yM: (clearance.from.yM + clearance.to.yM) / 2 },
