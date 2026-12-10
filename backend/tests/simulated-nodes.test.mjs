@@ -2,6 +2,7 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import test from 'node:test';
 import { generateSimulatedMeasurement, simulatedSensorPresence } from '../simulated-nodes.js';
+import { METRIC_DEFINITIONS } from '../metric-registry.js';
 
 const migrationUrl = new URL('../migrations/0023_simulated_nodes.sql', import.meta.url);
 const migration = fs.readFileSync(migrationUrl, 'utf8');
@@ -87,6 +88,21 @@ test('generator only selects assigned simulated nodes with a complete location',
   assert.match(source, /area_id IS NOT NULL/);
   assert.match(source, /section_id IS NOT NULL/);
   assert.match(source, /ON CONFLICT \(dev_eui, time\) DO NOTHING/);
+});
+
+test('full demo nodes consistently report every registered measurement and sensor', () => {
+  const profile = { ...fullProfile, sensorSet: 'all', ppfd: 650 };
+  for (const serial of ['f100000000000001', 'f10000000000001e']) {
+    const sensors = simulatedSensorPresence(serial, profile);
+    for (const minute of [0, 1]) {
+      const sample = generateSimulatedMeasurement(profile, serial, new Date(Date.UTC(2026, 11, 10, 12, minute)));
+      for (const { sensorKey, column } of Object.values(METRIC_DEFINITIONS)) {
+        if (sensorKey) assert.equal(sensors[sensorKey]?.present, true, sensorKey);
+        if (column) assert.ok(Number.isFinite(sample[column]), column);
+      }
+      assert.ok(Math.abs(sample.ppfd - profile.ppfd) <= 39);
+    }
+  }
 });
 
 test('ingest worker starts and stops the simulated generator', () => {
