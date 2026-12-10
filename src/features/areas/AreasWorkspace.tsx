@@ -1,8 +1,8 @@
-import { translateInterfaceText as tx } from '../../i18n'
+import { translateInterfaceText as tx, useInterfaceLanguage } from '../../i18n'
 import { WorkspaceRole } from '../../state/workspaceRole'
 import { useContext, useEffect, useMemo, useState } from 'react'
 import { useLocation, useNavigate } from 'react-router'
-import AreaRename from './AreaRename'
+import AreaEditDialog from './AreaEditDialog'
 import AreaGroupActions from './AreaGroupActions'
 import { ModalPortal } from '../../components/ModalPortal'
 import { StructureHeader, StructureSummary, StructureFooter } from '../../components/StructureWorkspace'
@@ -22,6 +22,7 @@ type AreaRow = {
   id: string
   name: string
   kind: string
+  profileLabel: string
   location: string
   createdAt: string
   sections: JsonRecord[]
@@ -118,6 +119,8 @@ function errorMessage(error: unknown, fallback: string) {
 }
 
 export default function AreasWorkspace() {
+  const lt = useInterfaceLanguage().language === 'lt'
+  const [editArea, setEditArea] = useState<AreaRow | null>(null)
   const canEdit = ['owner', 'admin', 'grower'].includes(useContext(WorkspaceRole))
   const location = useLocation()
   const navigate = useNavigate()
@@ -150,8 +153,8 @@ export default function AreasWorkspace() {
       setStatus((current) => current === 'ready' ? current : 'loading')
       setError('')
       try {
-        const [dashboardResult, areasResult, sectionsResult, nodesResult] = await Promise.allSettled([
-          neurocropApi.getDashboard(), neurocropApi.getAreas(), neurocropApi.getSections(), neurocropApi.getNodes(),
+        const [dashboardResult, areasResult, sectionsResult, nodesResult, profilesResult] = await Promise.allSettled([
+          neurocropApi.getDashboard(), neurocropApi.getAreas(), neurocropApi.getSections(), neurocropApi.getNodes(), neurocropApi.getCropProfiles(),
         ])
         if (cancelled) return
         if (areasResult.status === 'rejected' && dashboardResult.status === 'rejected') throw areasResult.reason
@@ -162,10 +165,13 @@ export default function AreasWorkspace() {
         const dashboardMap = new Map(dashboardAreas.map((area) => [areaId(area), area]))
         const managementMap = new Map(managementAreas.map((area) => [areaId(area), area]))
         const ids = new Set([...dashboardMap.keys(), ...managementMap.keys()].filter(Boolean))
+        const profileNames = new Map((profilesResult.status === 'fulfilled' ? asArray(profilesResult.value as JsonRecord, ['profiles']) : []).map(profile => [profile.id, profile.name]))
         const normalized = [...ids].map((id): AreaRow => {
           const management = managementMap.get(id) || {}
           const dashboard = dashboardMap.get(id) || {}
           const dashboardSections = asArray(dashboard, ['zones', 'sections'])
+          const areaDefault = sections.find(section => sectionAreaId(section) === id && (section.is_area_default || section.isAreaDefault))
+          const profileId = management.crop_profile ?? areaDefault?.crop_profile ?? areaDefault?.cropProfile
           const managedSections = sections.filter((section) => sectionAreaId(section) === id && section.is_area_default!==true && section.isAreaDefault!==true)
           const areaSections = sectionsResult.status === 'fulfilled' ? managedSections : dashboardSections.filter(group => !group.is_area_default && !group.isAreaDefault)
           const sectionIds = new Set(areaSections.map(sectionId).filter(Boolean))
@@ -179,6 +185,7 @@ export default function AreasWorkspace() {
             name: text(management.name || dashboard.name || id, 'Unnamed area'),
             kind: text(management.kind || dashboard.kind || management.type || dashboard.type, 'Growing area'),
             location: text(management.location || dashboard.location),
+            profileLabel: text(profileNames.get(profileId) || profileId),
             createdAt: text(management.created_at || management.createdAt),
             sections: areaSections,
             nodes: areaNodes,
@@ -233,9 +240,10 @@ export default function AreasWorkspace() {
     navigate('/farm-plan?add=1')
   }
 
-  function openEdit(area: AreaRow) {
+  function openEdit(area: AreaRow, groups = false) {
+    setGroupAreaId(groups ? area.id : null)
     setMenuId(null)
-    navigate(`/farm-plan?area=${encodeURIComponent(area.id)}`)
+    setEditArea(area)
   }
 
   async function deleteArea() {
@@ -257,15 +265,31 @@ export default function AreasWorkspace() {
 
   function addSection(area: AreaRow) {
     setMenuId(null)
-    setGroupAreaId(area.id)
+    openEdit(area, true)
   }
 
 
+  const edited = areas.find(row => row.id === editArea?.id) ?? editArea
   return <div className="nc-areas-page nc-structure-page">
     <StructureHeader className="nc-areas-head" title={tx('Areas')}
       description={tx('Top-level monitored environments: greenhouses, fields, rooms, and trial facilities.')}
       action={<div className="nc-areas-head-actions"><button type="button" className="nc-areas-button" onClick={()=>navigate('/farm-plan')}><i className="fa-solid fa-draw-polygon" />{tx('Farm plan')}</button>{canEdit && <button type="button" className="nc-areas-button primary" onClick={openCreate}><i className="fa-solid fa-plus" aria-hidden="true" />{tx('Create area')}</button>}</div>} />
 
+    {canEdit && edited && editArea && <AreaEditDialog key={editArea.id} areaId={editArea.id} name={editArea.name} onClose={() => setEditArea(null)}
+      showGroups={groupAreaId === editArea.id} groupsLabel={(lt ? 'Auginimo grupės (nebūtina)' : 'Growing groups (optional)') + ' · ' + edited.sectionCount}
+      groups={<section className="nc-area-group-panel" aria-label={`${tx("Growing groups")} · ${edited.name}`}>
+            {edited.sections.length > 0 && <p>{edited.sections.map(group => group.name).join(', ')}</p>}
+            <AreaGroupActions area={edited} onAssigned={() => setRefreshToken(value => value + 1)} onCreate={async name => {
+              await neurocropApi.createSection({ areaId: edited.id, name })
+              setRefreshToken(value => value + 1)
+              return true
+            }} />
+          </section>}
+      onRename={async (name, previous) => {
+        await neurocropApi.renameArea(editArea.id, name, previous)
+        setAreas(current => current.map(row => row.id === editArea.id ? {...row,name} : row))
+        setRefreshToken(current => current + 1)
+      }} onProfileSaved={() => setRefreshToken(current => current + 1)} />}
     {feedback ? <div className={`nc-areas-feedback ${feedback.tone}`} role="status"><i className={`fa-solid ${feedback.tone === 'success' ? 'fa-circle-check' : 'fa-triangle-exclamation'}`} /><span>{feedback.message}</span><button type="button" onClick={() => setFeedback(null)} aria-label={tx("Dismiss")}><i className="fa-solid fa-xmark" /></button></div> : null}
 
     <StructureSummary className="nc-areas-summary" label={tx('Area summary')} loading={status === 'loading'} items={[
@@ -288,20 +312,16 @@ export default function AreasWorkspace() {
       {status === 'ready' && areas.length && !visibleAreas.length ? <div className="nc-areas-empty compact"><i className="fa-solid fa-filter-circle-xmark" /><h2>{tx("No matching areas")}</h2><p>{tx("Clear the search or health filter to see the full directory.")}</p><button type="button" onClick={() => { setQuery(''); setHealthFilter('all') }}>{tx("Clear filters")}</button></div> : null}
 
       {status === 'ready' && visibleAreas.length ? <div className="nc-area-list">
-        <div className="nc-area-list-head"><span>{tx("Area")}</span><span>{tx("Environment")}</span><span>{tx("Coverage")}</span><span>{tx("Health")}</span><span>{tx("Area Map")}</span><span /></div>
+        <div className="nc-area-list-head"><span>{tx("Area")}</span><span>{lt ? 'Auginimo profilis' : 'Crop profile'}</span><span>{tx("Coverage")}</span><span>{tx("Health")}</span><span>{tx("Area Map")}</span><span /></div>
         {visibleAreas.map((area) => <article className={expandedId === area.id ? 'expanded' : ''} key={area.id}>
           <div className="nc-area-row">
             <div className="nc-area-identity"><button type="button" className="nc-area-name" onClick={() => setExpandedId(expandedId === area.id ? null : area.id)} aria-expanded={expandedId === area.id}>
               <span className="nc-area-glyph"><i className={`fa-solid ${kindIcon(area.kind)}`} /></span>
-              <span><strong>{area.name}</strong><small>{area.location ||tx("Location not specified")}</small></span>
+              <span><strong>{area.name}</strong><small>{[area.kind,area.location].filter(Boolean).join(" · ")}</small></span>
               <i className={`fa-solid fa-chevron-${expandedId === area.id ? 'up' : 'down'}`} />
-            </button>{canEdit && <AreaRename name={area.name} onSave={async name=>{
-              await neurocropApi.renameArea(area.id,name,area.name)
-              setAreas(current=>current.map(row=>row.id===area.id ? {...row,name} : row))
-              setRefreshToken(current=>current+1)
-            }}/>}</div>
-            <span className="nc-area-kind">{area.kind}</span>
-            <span className="nc-area-coverage">{canEdit ? <button className="nc-area-group-button" type="button" aria-expanded={groupAreaId===area.id} aria-label={`${tx("Growing groups")} · ${area.name}`} onClick={() => setGroupAreaId(current => current===area.id ? null : area.id)}><i className="fa-solid fa-layer-group" aria-hidden="true" /> {tx("Growing groups")} · {area.sectionCount}</button> : <strong>{area.sectionCount} {tx("groups")}</strong>}<small><button type="button" className="nc-area-nodes-link" disabled={!workspaceReady} onClick={()=>navigate('/nodes?area='+encodeURIComponent(area.id))}>{area.nodeCount} {tx('nodes')}</button> · {area.reportingCount} {tx("reporting")}</small></span>
+            </button>{canEdit && <button className="nc-rename-toggle" type="button" aria-label={(lt ? 'Redaguoti zoną' : 'Edit area') + ' · ' + area.name} onClick={() => openEdit(area)}><i className="fa-solid fa-pen" aria-hidden="true" />{lt ? 'Redaguoti' : 'Edit'}</button>}</div>
+            <span className="nc-area-kind">{area.profileLabel || (lt ? 'Nepasirinktas' : 'Not selected')}</span>
+            <span className="nc-area-coverage">{canEdit ? <button className="nc-area-group-button" type="button" aria-haspopup="dialog" aria-label={`${tx("Growing groups")} · ${area.name}`} onClick={() => openEdit(area, true)}><i className="fa-solid fa-layer-group" aria-hidden="true" /> {tx("Growing groups")} · {area.sectionCount}</button> : <strong>{area.sectionCount} {tx("groups")}</strong>}<small><button type="button" className="nc-area-nodes-link" disabled={!workspaceReady} onClick={()=>navigate('/nodes?area='+encodeURIComponent(area.id))}>{area.nodeCount} {tx('nodes')}</button> · {area.reportingCount} {tx("reporting")}</small></span>
             <span className="nc-area-health">{area.score !== null ? <b>{area.score}</b> : <b>—</b>}<i data-health={area.health}>{healthCopy(area.health)}</i></span>
             <div className="nc-area-map-state" data-state={area.mapConfigured ? 'active' : 'setup'}>
               <span><i />{area.mapConfigured ? tx("Active") : tx("Setup required")}</span>
@@ -320,15 +340,6 @@ export default function AreasWorkspace() {
               </div> : null}
             </div>
           </div>
-          {canEdit && groupAreaId === area.id && <section className="nc-area-group-panel" aria-label={`${tx("Growing groups")} · ${area.name}`}>
-            <h3>{area.name} · {tx('Growing groups')}</h3>
-            {area.sections.length > 0 && <p>{area.sections.map(group => group.name).join(', ')}</p>}
-            <AreaGroupActions area={area} onAssigned={() => setRefreshToken(value => value + 1)} onCreate={async name => {
-              await neurocropApi.createSection({ areaId: area.id, name })
-              setRefreshToken(value => value + 1)
-              return true
-            }} />
-          </section>}
           {expandedId === area.id ? <div className="nc-area-detail">
             <div><p>{tx("Environment")}</p><strong>{area.kind}</strong><span>{area.location ||tx("No location details added")}</span></div>
             <div><p>{tx("Coverage")}</p><strong>{area.sectionCount} {tx("groups ·")} {area.nodeCount} {tx("nodes")}</strong><span>{area.nodeCount ? `${area.reportingCount} of ${area.nodeCount} nodes currently reporting` :tx("No hardware assigned yet")}</span></div>
