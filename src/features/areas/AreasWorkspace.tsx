@@ -1,4 +1,5 @@
 import { translateInterfaceText as tx, useInterfaceLanguage } from '../../i18n'
+import { getMetricDefinition } from '../../domain/metricRegistry'
 import { WorkspaceRole } from '../../state/workspaceRole'
 import { useContext, useEffect, useMemo, useState } from 'react'
 import { useLocation, useNavigate } from 'react-router'
@@ -22,6 +23,7 @@ type AreaRow = {
   id: string
   name: string
   kind: string
+  dashboardSections: JsonRecord[]
   nodeDataAvailable: boolean
   profileLabel: string
   location: string
@@ -113,6 +115,35 @@ function sensorSummary(area: AreaRow, lt: boolean) {
     : `${area.reportingCount} of ${area.nodeCount} reporting`
 }
 
+function AreaHealth({area, lt}: {area: AreaRow; lt: boolean}) {
+  const reasons = new Set<string>()
+  if (area.health === 'attention' || area.health === 'critical') {
+    for (const section of area.dashboardSections) {
+      const condition = section.mainCondition
+      if (!condition || !Array.isArray(condition.target)) continue
+      const {metricId, value, target: [min, max]} = condition
+      const metric = getMetricDefinition(metricId)
+      if (!metric || ![value, min, max].every(Number.isFinite) || min > max || (value >= min && value <= max)) continue
+      const name = lt ? metric.labelLt : metric.label
+      const direction = value < min ? (lt ? 'žemiau tikslinės ribos' : 'below target') : (lt ? 'virš tikslinės ribos' : 'above target')
+      const number = new Intl.NumberFormat(lt ? 'lt-LT' : 'en', {maximumFractionDigits:metric.decimals})
+      const prefix = section.name && section.name !== area.name ? section.name + ' · ' : ''
+      reasons.add(`${prefix}${name} ${number.format(value)} ${metric.unit} — ${direction} (${number.format(min)}–${number.format(max)} ${metric.unit}).`)
+    }
+    if (area.nodeDataAvailable && area.reportingCount < area.nodeCount) reasons.add(sensorSummary(area, lt))
+  }
+  const id = 'area-health-' + encodeURIComponent(area.id)
+  return <div className="nc-area-health"><b>{area.score ?? '—'}</b>
+    {reasons.size ? <>
+      <button type="button" data-health={area.health} popoverTarget={id} aria-label={healthCopy(area.health) + ' · ' + area.name}>{healthCopy(area.health)}</button>
+      <div id={id} popover="auto" className="nc-area-health-note">
+        <strong>{area.name} · {healthCopy(area.health)}</strong>
+        <ul>{Array.from(reasons, reason => <li key={reason}>{reason}</li>)}</ul>
+      </div>
+    </> : <i data-health={area.health}>{healthCopy(area.health)}</i>}
+  </div>
+}
+
 function kindIcon(kind: string) {
   const normalized = kind.toLowerCase()
   if (normalized.includes('field')) return 'fa-wheat-awn'
@@ -145,7 +176,6 @@ export default function AreasWorkspace() {
   const [query, setQuery] = useState('')
   const [healthFilter, setHealthFilter] = useState<HealthFilter>('all')
   const [sort, setSort] = useState<SortMode>('name')
-  const [expandedId, setExpandedId] = useState<string | null>(null)
   const [menuId, setMenuId] = useState<string | null>(null)
   const [deleteState, setDeleteState] = useState<DeleteState | null>(null)
   const [busy, setBusy] = useState(false)
@@ -194,6 +224,7 @@ export default function AreasWorkspace() {
             name: text(management.name || dashboard.name || id, 'Unnamed area'),
             kind: text(management.kind || dashboard.kind || management.type || dashboard.type, 'Growing area'),
             location: text(management.location || dashboard.location),
+            dashboardSections,
             nodeDataAvailable: nodesResult.status === 'fulfilled',
             profileLabel: text(profileNames.get(profileId) || profileId),
             createdAt: text(management.created_at || management.createdAt),
@@ -208,7 +239,6 @@ export default function AreasWorkspace() {
           }
         })
         setAreas(normalized)
-        setExpandedId((current) => current && normalized.some((area) => area.id === current) ? current : null)
         setStatus('ready')
       } catch (loadError) {
         if (cancelled) return
@@ -323,18 +353,17 @@ export default function AreasWorkspace() {
 
       {status === 'ready' && visibleAreas.length ? <div className="nc-area-list">
         <div className="nc-area-list-head"><span>{tx("Area")}</span><span>{lt ? 'Auginimo profilis' : 'Crop profile'}</span><span>{lt ? 'Jutikliai' : 'Sensors'}</span><span>{tx("Health")}</span><span>{tx("Area Map")}</span><span /></div>
-        {visibleAreas.map((area) => <article className={expandedId === area.id ? 'expanded' : ''} key={area.id}>
+        {visibleAreas.map((area) => <article key={area.id}>
           <div className="nc-area-row">
-            <div className="nc-area-identity"><button type="button" className="nc-area-name" onClick={() => setExpandedId(expandedId === area.id ? null : area.id)} aria-expanded={expandedId === area.id}>
+            <div className="nc-area-identity"><div className="nc-area-name">
               <span className="nc-area-glyph"><i className={`fa-solid ${kindIcon(area.kind)}`} /></span>
               <span><strong>{area.name}</strong><small>{[area.kind,area.location].filter(Boolean).join(" · ")}</small></span>
-              <i className={`fa-solid fa-chevron-${expandedId === area.id ? 'up' : 'down'}`} />
-            </button>{canEdit && <button className="nc-rename-toggle" type="button" aria-label={(lt ? 'Redaguoti zoną' : 'Edit area') + ' · ' + area.name} onClick={() => openEdit(area)}><i className="fa-solid fa-pen" aria-hidden="true" />{lt ? 'Redaguoti' : 'Edit'}</button>}</div>
+            </div>{canEdit && <button className="nc-rename-toggle" type="button" aria-label={(lt ? 'Redaguoti zoną' : 'Edit area') + ' · ' + area.name} onClick={() => openEdit(area)}><i className="fa-solid fa-pen" aria-hidden="true" />{lt ? 'Redaguoti' : 'Edit'}</button>}</div>
             <span className="nc-area-kind">{area.profileLabel || (lt ? 'Nepasirinktas' : 'Not selected')}</span>
             <span className="nc-area-coverage">{area.nodeCount > 0
               ? <button type="button" className="nc-area-nodes-link" disabled={!workspaceReady} onClick={() => navigate('/nodes?area=' + encodeURIComponent(area.id))}>{sensorSummary(area, lt)}</button>
               : sensorSummary(area, lt)}</span>
-            <span className="nc-area-health">{area.score !== null ? <b>{area.score}</b> : <b>—</b>}<i data-health={area.health}>{healthCopy(area.health)}</i></span>
+            <AreaHealth area={area} lt={lt} />
             <div className="nc-area-map-state" data-state={area.mapConfigured ? 'active' : 'setup'}>
               <span><i />{area.mapConfigured ? tx("Active") : tx("Setup required")}</span>
               {greenhouseMapBeta ? <button type="button" onClick={() => navigate(`/farm-plan?area=${encodeURIComponent(area.id)}&layout=1`)}>{tx("Open Area Map")}</button> : null}
@@ -352,12 +381,6 @@ export default function AreasWorkspace() {
               </div> : null}
             </div>
           </div>
-          {expandedId === area.id ? <div className="nc-area-detail">
-            <div><p>{tx("Environment")}</p><strong>{area.kind}</strong><span>{area.location ||tx("No location details added")}</span></div>
-            <div><p>{lt ? 'Jutikliai' : 'Sensors'}</p><strong>{sensorSummary(area, lt)}</strong></div>
-            <div><p>{tx("Health")}</p><strong>{healthCopy(area.health)}{area.score !== null ? ` · ${area.score}/100` : ''}</strong><span>{area.health === 'stable' ?tx("All available signals are within expected state.") : area.health === 'unconfigured' ?tx("Assign Nodes and a crop profile to begin monitoring.") :tx("Review the Area profile and reporting hardware.")}</span></div>
-            <nav>{canEdit && <button type="button" onClick={() => addSection(area)}><i className="fa-solid fa-plus" />{tx("Add growing group")}</button>}{greenhouseMapBeta ? <button type="button" onClick={() => navigate(`/farm-plan?area=${encodeURIComponent(area.id)}&layout=1`)}><i className="fa-solid fa-draw-polygon" />{tx("Open Area Map")}</button> : null}{canEdit && <button type="button" onClick={() => openEdit(area)}><i className="fa-solid fa-pen" />{tx("Edit area")}</button>}</nav>
-          </div> : null}
         </article>)}
       </div> : null}
       {status === 'ready' ? <StructureFooter visible={visibleAreas.length} total={areas.length} noun={tx('areas')}

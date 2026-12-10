@@ -52,7 +52,7 @@ async function setup(page: Page, role = 'owner') {
     }
     if(area && path.endsWith('/map'))data={area,mapEnabled:true,map:null,nodes:nodes.filter(node=>node.areaId===area.id),revision:0,updatedAt:null,permissions:{canEdit:true}}
     if (path === '/nodes') data = { nodes }
-    if (path === '/dashboard') data = { sites: areas.map((a, i) => ({ ...a, zones: [{ ...sections[i], overall: { state: ['optimal', 'critical', 'warning'][i], score: [95, 32, 68][i] } }] })) }
+    if (path === '/dashboard') data = { sites: areas.map((a, i) => ({ ...a, zones: [{ ...sections[i], mainCondition:i===1 ? {metricId:'airTemp',value:15,target:[18,23]} : null, overall: { state: ['optimal', 'critical', 'warning'][i], score: [95, 32, 68][i] } }] })) }
     if (path === '/crop-profiles') data = { profiles: [{ id: 'tomato', name: 'Tomatoes', crop: 'Tomato', stage: 'Vegetative' }, { id: 'cucumber', name: 'Cucumbers', crop: 'Cucumber' }] }
     await route.fulfill({ json: data })
   })
@@ -60,6 +60,26 @@ async function setup(page: Page, role = 'owner') {
   await page.locator('[data-product-choice="greenhouse"]').click()
   await expect(page.locator('.nc-area-row')).toHaveCount(3)
 }
+
+test('area rows stay compact and status opens only when there is supporting evidence', async ({page})=>{
+  await setup(page)
+  const south=page.locator('.nc-area-row').filter({hasText:'South greenhouse'})
+  await south.locator('.nc-area-name').click()
+  await expect(page.locator('.nc-area-detail')).toHaveCount(0)
+  await expect(south.locator('.nc-area-name')).not.toHaveAttribute('aria-expanded',/./)
+  await expect(page.locator('.nc-area-row').filter({hasText:'Trial greenhouse'}).locator('.nc-area-health button')).toHaveCount(0)
+  const badge=south.locator('.nc-area-health button')
+  await badge.focus()
+  await page.keyboard.press('Enter')
+  const note=south.locator('[popover]')
+  await expect(note).toBeVisible()
+  await expect(note).toContainText('Air temperature 15 °C — below target (18–23 °C)')
+  await page.keyboard.press('Escape')
+  await expect(note).toBeHidden()
+  await badge.click()
+  await page.locator('.nc-area-list-head').click()
+  await expect(note).toBeHidden()
+})
 
 test('an owner manages growing groups from Edit area',async({page})=>{
   await setup(page)
