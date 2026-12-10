@@ -78,7 +78,6 @@
 /* Coordinates are metres; native SVG outlines would scale to enormous rings. */
 .nfa-canvas:focus, .nfa-canvas :focus { outline: none; box-shadow: none; }
 .nfa-canvas [role="button"]:focus-visible { stroke: #397c4e; stroke-width: 2.5px; vector-effect: non-scaling-stroke; }
-.nfa-editor[data-expanded="true"] { position: fixed; inset: 12px; z-index: 9999; height: auto; border: 1px solid var(--color-border); border-radius: 12px; box-shadow: 0 0 0 30px #e9eee7ed; }
 .nfa-3d-view { position: absolute; inset: 0; }
 .nfa-editor .nfa-3d-view .nc-farm-scene, .nfa-editor .nfa-3d-view .nc-farm-scene-shell { height: 100%; }
 .nfa-3d-view .nc-farm-zone-list { display: none; }
@@ -199,7 +198,6 @@
   .nfa-context-tools > label > input { width: 65px; }
   .nfa-view-controls { right: 10px; bottom: 10px; }
   .nfa-drawer { max-height: 38dvh; }
-  .nfa-editor[data-expanded="true"] { inset: 0; border-radius: 0; min-height: 0; }
   .nfa-node-fields > label { flex: 1 1 100px; }
   .nfa-node-picker-toolbar > input { flex: 1 1 160px; }
   .nfa-node-picker-toolbar > select { flex: 1 1 150px; }
