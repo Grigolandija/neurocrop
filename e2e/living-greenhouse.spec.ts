@@ -379,7 +379,7 @@ for(const engine of ['WebGPU','WebGL'] as const){
   })
 }
 
-async function openMappedFarm(page: Page, hasFarmPlan = true) {
+async function openMappedFarm(page: Page, hasFarmPlan = true, placedCount = 3) {
   const session = { userId: 'farm-section', organizationId: 'test' }
   await page.addInitScript(() => localStorage.setItem('neurocrop-interface-language-v1', 'en'))
   const now = new Date().toISOString(), api = 'http://farm-section.test'
@@ -389,7 +389,7 @@ async function openMappedFarm(page: Page, hasFarmPlan = true) {
   const map = { schemaVersion: 1, id: 'a-map', areaId: 'a', name: 'Room 1', dimensions: { widthM: 8, lengthM: 5, heightM: 3 }, shape: { type: 'rectangle' }, gridSizeM: .25, orientationDeg: 0, wallThicknessM: .01, createdAt: now, updatedAt: now,
     layers: [{ id: 'sensors', visible: true, opacity: 1 }, { id: 'cultivation', visible: true, opacity: 1 }],
     heatmapSettings: { enabled: true, metric: 'air-temperature', interpolationMethod: 'idw', idwPower: 2, cellSizeM: .25, nearestSensorCount: 5, minimumSensorCount: 2, maxInfluenceDistanceM: 15, maxReadingAgeMinutes: 30, opacity: .88, scaleMode: 'auto', showConfidence: true },
-    objects: [...nodes.map(node => ({ id: node.devEui, type: 'sensor-node', name: node.displayName, xM: node.x, yM: node.y, widthM: .2, lengthM: .2, rotationDeg: 0, visible: true, layerId: 'sensors', metadata: { sensor: node } })), { id: 'table', type: 'growing-table', name: 'Growing table', xM: 1, yM: 2, widthM: 5, lengthM: 1, rotationDeg: 0, visible: true, layerId: 'cultivation', metadata: {} }],
+    objects: [...nodes.slice(0,placedCount).map(node => ({ id: node.devEui, type: 'sensor-node', name: node.displayName, xM: node.x, yM: node.y, widthM: .2, lengthM: .2, rotationDeg: 0, visible: true, layerId: 'sensors', metadata: { sensor: node } })), { id: 'table', type: 'growing-table', name: 'Growing table', xM: 1, yM: 2, widthM: 5, lengthM: 1, rotationDeg: 0, visible: true, layerId: 'cultivation', metadata: {} }],
   }
   const otherMap = { ...map, id: 'b-map', areaId: 'b', name: 'Room 2', objects: [] }
   const rectangle = (x: number) => [{ xM: x, yM: 0 }, { xM: x + 8, yM: 0 }, { xM: x + 8, yM: 5 }, { xM: x, yM: 5 }]
@@ -416,6 +416,42 @@ async function openMappedFarm(page: Page, hasFarmPlan = true) {
   return session
 }
 
+test('Farm plan keeps the Node list open across placements and recentres a panned room', async ({page}) => {
+  await openMappedFarm(page,true,1)
+  await page.goto('/farm-plan')
+  const editor=page.locator('.nfa-editor')
+  await editor.getByRole('combobox',{name:'Selected Area'}).selectOption('a')
+  await editor.getByRole('button',{name:'Nodes',exact:true}).click()
+  const picker=editor.locator('.nfa-node-picker')
+  const search=picker.getByRole('searchbox')
+  await search.fill('Section sensor')
+  for(const name of ['Section sensor 2','Section sensor 3']){
+    await picker.getByRole('button',{name:name+' — Place in drawing',exact:true}).click()
+    await expect(picker.getByRole('button',{name:name+' — Edit position and height',exact:true})).toHaveAttribute('aria-pressed','true')
+    await expect(search).toHaveValue('Section sensor')
+    await expect(editor.getByLabel('Height above floor, m')).toBeVisible()
+  }
+  await picker.getByRole('button',{name:'Section sensor 1 — Edit position and height',exact:true}).click()
+  await expect(editor.locator('[data-type="sensor-node"]')).toHaveCount(3)
+  await expect(picker.getByRole('combobox')).toHaveValue('all')
+  const drawing=editor.locator('svg.nfa-canvas'), shape=drawing.locator('.nfa-shape')
+  const box=(await drawing.boundingBox())!
+  const start={x:box.x+12,y:box.y+25}
+  await page.mouse.move(start.x,start.y);await page.mouse.down()
+  await page.mouse.move(start.x+65,start.y+25,{steps:5});await page.mouse.up()
+  const width=()=>drawing.evaluate(el=>(el as SVGSVGElement).viewBox.baseVal.width)
+  const before=await width()
+  const offset=()=>shape.evaluate(el=>{
+    const room=el.getBoundingClientRect(), view=el.ownerSVGElement!.getBoundingClientRect()
+    return Math.hypot(room.x+room.width/2-view.x-view.width/2,room.y+room.height/2-view.y-view.height/2)
+  })
+  expect(await offset()).toBeGreaterThan(30)
+  await shape.click({position:{x:15,y:12}})
+  await expect.poll(offset).toBeLessThan(2)
+  expect(await width()).toBeCloseTo(before)
+  await expect(picker).toBeVisible()
+})
+
 for (const layer of ['Equipment', '2D heatmap']) {
   test(`Overview orbits the pressed area or the whole farm in ${layer}`, async ({page}) => {
     await openMappedFarm(page)
@@ -439,20 +475,21 @@ for (const layer of ['Equipment', '2D heatmap']) {
       return {room:center(rings[0][0],rings[0][1],rings[0][2],rings[0][3]),
         farm:center(rings[0][0],rings[1][1],rings[1][2],rings[0][3]),
         roomB:center(rings[1][0],rings[1][1],rings[1][2],rings[1][3]),
-        blank:{x:box.x+9,y:box.y+9}, corner:rings[0][0].x}
+        middle:{x:box.x+box.width/2,y:box.y+box.height/2}, blank:{x:box.x+9,y:box.y+9}, corner:rings[0][0].x}
     })
     for(const axis of ['room','farm'] as const) {
       const initial=await frame(), press=axis==='room'?initial.room:initial.blank
       await page.mouse.move(press.x,press.y)
       await expect(outlines.first()).toHaveAttribute('data-active',axis==='room'?'true':'false')
       await page.mouse.down()
-      expect((await frame()).corner).toBeCloseTo(initial.corner,3)
+      const centered=await frame()
+      expect(Math.hypot(centered[axis].x-centered.middle.x,centered[axis].y-centered.middle.y)).toBeLessThan(3)
       await page.mouse.move(press.x+145,press.y+35,{steps:10})
       await expect(outlines.first()).toHaveAttribute('data-active',axis==='room'?'true':'false')
       await page.mouse.up()
       const after=await frame()
-      expect(Math.abs(after.corner-initial.corner)).toBeGreaterThan(5)
-      expect(Math.hypot(after[axis].x-initial[axis].x,after[axis].y-initial[axis].y)).toBeLessThan(3)
+      expect(Math.abs(after.corner-centered.corner)).toBeGreaterThan(5)
+      expect(Math.hypot(after[axis].x-after.middle.x,after[axis].y-after.middle.y)).toBeLessThan(3)
       await expect(scene).not.toHaveAttribute('data-isolated-area',/.+/)
     }
     const label=scene.locator('[data-orbit-area="b"]')
@@ -465,8 +502,13 @@ for (const layer of ['Equipment', '2D heatmap']) {
     const x=labelBox.x+labelBox.width/2,y=labelBox.y+labelBox.height/2
     await page.mouse.move(x,y);await page.mouse.down();await page.mouse.move(x-100,y+15,{steps:8});await page.mouse.up()
     await expect(scene).not.toHaveAttribute('data-isolated-area',/.+/)
+    await scene.getByRole('button',{name:'Fit view'}).click()
     const click=(await frame()).roomB
-    await page.mouse.click(click.x,click.y)
+    await page.mouse.move(click.x+12,click.y+12)
+    await page.mouse.down()
+    const held=await frame()
+    expect(Math.hypot(held.roomB.x-held.middle.x,held.roomB.y-held.middle.y)).toBeLessThan(3)
+    await page.mouse.up()
     await expect(scene).toHaveAttribute('data-isolated-area','b')
   })
 }

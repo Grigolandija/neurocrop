@@ -16,6 +16,14 @@ import { farmOverviewCamera } from './farmOverviewCamera'
 import { FloorSensorMarkers } from './FloorSensorMarkers'
 import './farm-plan.css'
 const EMPTY_MAPS:FarmMaps={}
+const outlineHeightM = .07
+
+function farmPivot(plan:ReturnType<typeof farmPlanScene>, zone?:ReturnType<typeof farmPlanScene>['zones'][number] | null):Vec3 {
+  const bounds=zoneBounds(zone || {polygon:plan.zones.flatMap(z=>z.polygon)})
+  const center={xM:(bounds.minX+bounds.maxX)/2,yM:(bounds.minY+bounds.maxY)/2}
+  const pivot=zone && !pointInPolygon(center,zone.polygon) ? zone.label : center
+  return planToScene(pivot.xM,pivot.yM,outlineHeightM,siteDimensions(plan))
+}
 
 type ScreenPoint = { x: number; y: number }
 
@@ -82,11 +90,10 @@ export default function FarmPlanScene({plan:source,areas,onAreaSelect,selectedAr
   const autoFrame=useRef(true)
   const orbitPivot=useRef<Vec3|null>(null)
   const suppressLabelClick=useRef(false)
-  const overview=!!comparison
   const projection=useRef<{matrix:Float32Array;width:number;height:number}|null>(null)
   const sensorElements = useRef(new Map<string, HTMLDivElement>())
   const polygons=useRef(new Map<string,SVGPolygonElement>()),labels=useRef(new Map<string,HTMLButtonElement>())
-  const down=useRef<{x:number;y:number;id:number;moved:boolean}|null>(null)
+  const down=useRef<{x:number;y:number;id:number;moved:boolean;areaId?:string}|null>(null)
   useEffect(()=>{
     const previous=siteDimensions(latest.current.plan),changedView=latest.current.viewKey!==viewKey
     if(changedView && scene.current)rememberFarmScene(memory,latest.current.viewKey,scene.current,previous)
@@ -95,7 +102,11 @@ export default function FarmPlanScene({plan:source,areas,onAreaSelect,selectedAr
     latest.current={plan,mesh,geometry,field,cameraAreaId,viewKey,comparing:!!comparison}
     scene.current?.update(geometry.vertices,Math.max(dimensions.widthM,dimensions.lengthM),field)
     scene.current?.setPresentation('points')
-    if(scene.current && changedView && !restoreFarmScene(memory,viewKey,scene.current,dimensions))focusArea(scene.current,plan,cameraAreaId)
+    if(scene.current && changedView){
+      if(!restoreFarmScene(memory,viewKey,scene.current,dimensions))focusArea(scene.current,plan,cameraAreaId)
+      const room=plan.zones.find(zone=>zone.id===cameraAreaId)
+      if(room)scene.current.centerOn(farmPivot(plan,room))
+    }
   },[plan,mesh,geometry,field,dimensions,cameraAreaId,viewKey,memory,comparison])
   useEffect(()=>{
     if(!host.current)return
@@ -114,12 +125,12 @@ export default function FarmPlanScene({plan:source,areas,onAreaSelect,selectedAr
       const current=latest.current.plan,d=siteDimensions(current)
       const sensorPositions = projectFloorSensors(sensorElements.current, matrix, width, height, d)
       for(const zone of current.zones){
-        const outline = zone.polygon.map(p => project(planToScene(p.xM, p.yM, .07, d), matrix, width, height))
+        const outline = zone.polygon.map(p => project(planToScene(p.xM, p.yM, outlineHeightM, d), matrix, width, height))
         polygons.current.get(zone.id)?.setAttribute('points', outline.map(p => `${p.x},${p.y}`).join(' '))
         const button=labels.current.get(zone.id)
         if(button){
           if (button.hasAttribute('data-heatmap-area')) {
-            const anchor = project(planToScene(zone.label.xM, zone.label.yM, .07, d), matrix, width, height)
+            const anchor = project(planToScene(zone.label.xM, zone.label.yM, outlineHeightM, d), matrix, width, height)
             // Fit the label inside the local cross-section, including narrow or concave rooms.
             let halfWidth = Infinity
             outline.forEach((start, index) => {
@@ -148,7 +159,7 @@ export default function FarmPlanScene({plan:source,areas,onAreaSelect,selectedAr
       }
     },()=>{if(!cancelled)setFailed(true)},{
       animateIntro:false,elevation:.85,zoom:1.05,
-      orbitPivot: overview ? ()=>orbitPivot.current : undefined,
+      orbitPivot: ()=>orbitPivot.current,
       mapZoom: { wholeFarmMesh: () => latest.current.cameraAreaId ? undefined : latest.current.mesh.vertices },
     }).then(renderer=>{
       if(cancelled){renderer.dispose();return}
@@ -162,7 +173,7 @@ export default function FarmPlanScene({plan:source,areas,onAreaSelect,selectedAr
       setReady(true)
     }).catch(()=>{if(!cancelled)setFailed(true)})
     return ()=>{cancelled=true;observer.disconnect();if(scene.current){rememberFarmScene(memory,latest.current.viewKey,scene.current,siteDimensions(latest.current.plan));scene.current.dispose();scene.current=null}}
-  },[memory,overview])
+  },[memory])
   const hit=(event:ReactPointerEvent<HTMLDivElement>)=>{
     if(!projection.current || !host.current)return null
     const rect=host.current.getBoundingClientRect(),view=projection.current
@@ -174,16 +185,15 @@ export default function FarmPlanScene({plan:source,areas,onAreaSelect,selectedAr
   const pointerDown=(event:ReactPointerEvent<HTMLDivElement>)=>{
     if(event.button!==0 || !event.isPrimary)return
     const control=interactive(event)
-    if(control && (!overview || !control.hasAttribute('data-orbit-area')))return
+    if(control && !control.hasAttribute('data-orbit-area'))return
     const zone=control ? plan.zones.find(z=>z.id===control.getAttribute('data-orbit-area')) : hit(event)
-    down.current={x:event.clientX,y:event.clientY,id:event.pointerId,moved:false}
+    down.current={x:event.clientX,y:event.clientY,id:event.pointerId,moved:false,areaId:zone?.areaId ?? undefined}
     suppressLabelClick.current=false
-    setHovered(overview ? zone?.id || null : null)
-    if(!overview || !plan.zones.length)return
-    const bounds=zoneBounds(zone || {polygon:plan.zones.flatMap(z=>z.polygon)})
-    const center={xM:(bounds.minX+bounds.maxX)/2,yM:(bounds.minY+bounds.maxY)/2}
-    const pivot=zone && !pointInPolygon(center,zone.polygon) ? zone.label : center
-    orbitPivot.current=planToScene(pivot.xM,pivot.yM,0,dimensions)
+    setHovered(zone?.id || null)
+    orbitPivot.current=null
+    if(!plan.zones.length)return
+    autoFrame.current=false
+    orbitPivot.current=farmPivot(plan,zone)
   }
   const hover=(id:string|null)=>{if(!down.current)setHovered(id)}
   return <div className="nc-farm-scene-shell" data-overview-heatmap-settled={monitoringActive && comparison && (ready || failed) && Object.values(comparison).every(summary=>summary.state!=='loading') ? 'true' : undefined}>
@@ -199,7 +209,7 @@ export default function FarmPlanScene({plan:source,areas,onAreaSelect,selectedAr
         const dragged=start.moved || Math.hypot(event.clientX-start.x,event.clientY-start.y)>6
         suppressLabelClick.current=dragged
         if(dragged){setHovered(hit(event)?.id || null);return}
-        if(!interactive(event))select(hit(event)?.areaId)
+        if(!interactive(event))select(start.areaId)
       }}>
       <svg className="nc-farm-zone-outlines" aria-hidden="true">{plan.zones.map(zone=><polygon key={zone.id} data-map-area={farmHeatmap ? zone.areaId : undefined} data-thermal={farmHeatmap?.areas.get(zone.areaId || '')?.hasHeatmap} data-active={floorMode ? zone.id===hoverAreaId : zone.id===emphasis.areaId} ref={el=>{if(el)polygons.current.set(zone.id,el);else polygons.current.delete(zone.id)}} />)}</svg>
       {floorMode && floorHeatmap && document.areas[0] && <FloorSensorMarkers areaId={document.areas[0].id} floor={floorHeatmap} origin={zoneBounds(document.areas[0])} elements={sensorElements} />}

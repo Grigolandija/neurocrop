@@ -1,5 +1,5 @@
 /// <reference types="@webgpu/types" />
-import { cameraMatrix, inverseMatrix, orbitLookAt, project, type Vec3 } from './sceneMath'
+import { cameraMatrix, inverseMatrix, project, type Vec3 } from './sceneMath'
 import { centerMeshProjection, transformMapProjection } from './sceneFraming'
 import { sortWallSurfaces,WALL_OPACITY } from './wallSurfaces'
 import type { VolumeField } from './sceneGeometry'
@@ -244,9 +244,14 @@ export async function createLivingScene(host: HTMLElement, onProject: (matrix: F
   let introStart=performance.now()
   const reducedMotion=camera.animateIntro===false || matchMedia('(prefers-reduced-motion: reduce)').matches
   let mapOffset: ScreenPoint = [0, 0]
-  let lastMatrix: Float32Array | undefined
   let orbit: {pivot: Vec3; x: number; y: number; dragging: boolean} | null = null
-  let pinned: {world: Vec3; screen: ReturnType<typeof project>} | null = null
+  let pinned: Vec3 | null = null
+  const centerOn = (pivot:Vec3) => {
+    focusTarget = pivot
+    mapOffset = [0, 0]
+    pinned = pivot
+    dirty = true
+  }
   const setZoom = (value: number, anchor: ScreenPoint = [0, 0]) => {
     if (!Number.isFinite(value)) return
     const next = Math.max(sceneZoomLimits.nearest, Math.min(sceneZoomLimits.farthest, value))
@@ -290,6 +295,7 @@ export async function createLivingScene(host: HTMLElement, onProject: (matrix: F
     const pivot = camera.orbitPivot?.()
     if (camera.orbitPivot && !pivot) return
     orbit = pivot && !pointers.size ? {pivot, x:e.clientX, y:e.clientY, dragging:false} : null
+    if (orbit) centerOn(orbit.pivot)
     pointers.set(e.pointerId,{x:e.clientX,y:e.clientY})
     ;(target?.closest('.nc-farm-zone-label') || canvas).setPointerCapture(e.pointerId)
     pinch=0
@@ -305,9 +311,7 @@ export async function createLivingScene(host: HTMLElement, onProject: (matrix: F
       const pitch = Math.max(.2,Math.min(1.48,elevation+(e.clientY-start.y)*.005))
       if (orbit) {
         orbit.dragging = true
-        const target = focusTarget ?? [0,camera.targetHeight ?? size*.035,0]
-        focusTarget = orbitLookAt(target, orbit.pivot, azimuth, elevation, yaw, pitch)
-        if (lastMatrix) pinned = {world:orbit.pivot, screen:project(orbit.pivot,lastMatrix,2,2)}
+        pinned = orbit.pivot
       }
       azimuth=yaw
       elevation=pitch
@@ -336,17 +340,16 @@ export async function createLivingScene(host: HTMLElement, onProject: (matrix: F
       if (framingMesh) centerMeshProjection(matrix, framingMesh)
       if (camera.mapZoom) transformMapProjection(matrix, 1 / zoom, mapOffset[0], mapOffset[1])
       // Whole-farm silhouette centering changes with orientation. Compensate its
-      // screen translation so the chosen axis stays under the same screen point.
-      if (pinned && framingMesh && pinned.screen.visible) {
-        const after = project(pinned.world,matrix,2,2)
+      // screen translation to keep the pressed area at the viewport centre.
+      if (pinned && framingMesh) {
+        const after = project(pinned,matrix,2,2)
         if (after.visible) {
-          const dx=pinned.screen.x-after.x, dy=after.y-pinned.screen.y
+          const dx=1-after.x, dy=after.y-1
           mapOffset=[mapOffset[0]+dx,mapOffset[1]+dy]
           transformMapProjection(matrix,1,dx,dy)
         }
       }
       pinned=null
-      lastMatrix=matrix
       backend.draw(matrix,presentation); onProject(matrix,width,height,zoom); dirty=false
     }
     raf=requestAnimationFrame(draw)
@@ -356,16 +359,18 @@ export async function createLivingScene(host: HTMLElement, onProject: (matrix: F
     getCamera():LivingSceneCamera { return {azimuth,elevation,zoom,target:focusTarget ? [...focusTarget] : null,extent:focusSize,...(camera.mapZoom ? {mapOffset:[...mapOffset] as ScreenPoint} : {})} },
     restoreCamera(view:LivingSceneCamera) {
       if(![view.azimuth,view.elevation,view.zoom].every(Number.isFinite) || (view.target!==null && (view.target.length!==3 || !view.target.every(Number.isFinite))) || (view.extent!==null && (!Number.isFinite(view.extent) || view.extent<=0)))return
+      pinned=null
       azimuth=view.azimuth;elevation=Math.max(.2,Math.min(1.48,view.elevation));setZoom(view.zoom);focusTarget=view.target ? [...view.target] : null;focusSize=view.extent;dirty=true
       mapOffset = view.mapOffset?.length === 2 && view.mapOffset.every(Number.isFinite) ? [...view.mapOffset] : [0, 0]
     },
     invalidate() { dirty=true },
     update(vertices:Float32Array,nextSize:number,field:VolumeField) { backend.upload(vertices,field); size=nextSize; dirty=true },
     setPresentation(view:LivingView, topography=false, spatialField=false) { presentation=view==='slice' ? 4 : view==='volume' ? spatialField ? 3 : topography ? 2 : 1 : 0; dirty=true },
-    reset(top=false) { elevation=top ? 1.47 : camera.elevation ?? .70; azimuth=top ? 0 : .67; zoom=camera.zoom ?? 1; mapOffset=[0,0]; dirty=true },
+    reset(top=false) { pinned=null; elevation=top ? 1.47 : camera.elevation ?? .70; azimuth=top ? 0 : .67; zoom=camera.zoom ?? 1; mapOffset=[0,0]; dirty=true },
+    centerOn,
     setZoom,
     zoom(delta:number) { setZoom(zoom*delta) },
-    focus(target:Vec3 | null,extent?:number) { focusTarget=target; focusSize=extent ?? null; zoom=camera.zoom ?? 1; mapOffset=[0,0]; dirty=true },
+    focus(target:Vec3 | null,extent?:number) { pinned=null; focusTarget=target; focusSize=extent ?? null; zoom=camera.zoom ?? 1; mapOffset=[0,0]; dirty=true },
     shiftOrigin(delta:Vec3) { const target=focusTarget ?? [0,camera.targetHeight ?? size*.035,0];focusTarget=target.map((n,i)=>n+delta[i]) as Vec3;dirty=true },
     dispose() { disposed=true; cancelAnimationFrame(raf); observer.disconnect(); pointerHost.removeEventListener('pointerdown',down); pointerHost.removeEventListener('pointermove',move); pointerHost.removeEventListener('pointerup',up); pointerHost.removeEventListener('pointercancel',up); pointerHost.removeEventListener('lostpointercapture',up); wheelHost.removeEventListener('wheel',wheel); canvas.removeEventListener('webglcontextlost',lost); backend.dispose(); canvas.remove() },
     restartIntro() { introStart=performance.now(); dirty=true },
