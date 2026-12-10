@@ -145,6 +145,47 @@ test('rename from the directory, cancel with Escape, and keep filters when retur
   await expect(page.getByRole('dialog').getByRole('combobox',{name:'Area',exact:true})).toHaveValue('south')
 })
 
+test('add the first sensor directly to the chosen area', async ({page}) => {
+  await setup(page)
+  const row = page.locator('.nc-area-row').filter({hasText:'Trial greenhouse'})
+  await expect(page.getByRole('button', {name:/Actions for /})).toHaveCount(0)
+  await row.getByRole('button', {name:'Add sensor'}).click()
+  const modal = page.getByRole('dialog', {name:'Connect a sensor node'})
+  await expect(modal.getByRole('combobox', {name:'Area', exact:true})).toHaveValue('trial')
+  await modal.getByLabel('DevEUI').fill('0011223344556699')
+  const claim = page.waitForRequest(req => req.method() === 'POST' && req.url().endsWith('/nodes/claim'))
+  await modal.getByRole('button', {name:'Register node', exact:true}).click()
+  expect((await claim).postDataJSON()).toEqual({areaId:'trial',sectionId:null,devEui:'0011223344556699'})
+  await expect(modal).toBeHidden()
+  await expect(page).toHaveURL(/\/nodes\?area=trial$/)
+  await page.reload()
+  await expect(page.getByRole('combobox', {name:'Area',exact:true})).toHaveValue('trial')
+  await expect(modal).toHaveCount(0)
+})
+
+test('area deletion requires confirmation and cancelling preserves the edit draft', async ({page}) => {
+  await setup(page)
+  const deletes: string[] = []
+  await page.route('**/areas/trial?*', async route => {
+    if (route.request().method() !== 'DELETE') return route.fallback()
+    deletes.push(route.request().url())
+    await route.fulfill({ json: {} })
+  })
+  await page.getByRole('button', {name:'Edit area · Trial greenhouse'}).click()
+  const editor = page.getByRole('dialog', {name:'Edit area'})
+  await editor.getByLabel('Area name').fill('Unsaved draft')
+  await editor.getByRole('button', {name:'Delete area'}).click()
+  const confirm = page.getByRole('dialog', {name:/Delete.*Trial greenhouse/})
+  await expect(confirm.getByRole('radio').first()).toBeChecked()
+  await confirm.getByRole('button', {name:'Cancel'}).click()
+  await expect(editor.getByLabel('Area name')).toHaveValue('Unsaved draft')
+  expect(deletes).toEqual([])
+  await editor.getByRole('button', {name:'Delete area'}).click()
+  await confirm.getByRole('button', {name:'Delete area'}).click()
+  await expect(page.getByRole('dialog')).toHaveCount(0)
+  expect(deletes).toEqual(['http://structure.test/areas/trial?keepSections=true'])
+})
+
 test('area groups are read-only for a viewer',async({page})=>{
   await setup(page,'viewer')
   await expect(page.locator('.nc-area-list-head')).toContainText('Sensors')

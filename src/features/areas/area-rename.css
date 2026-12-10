@@ -15,6 +15,8 @@
 .nc-area-edit-card .nc-area-edit-close { display:grid; place-items:center; width:2rem; height:2rem; padding:0 }
 .nc-area-edit-card footer { justify-content:flex-end; padding-top:.35rem }
 .nc-area-edit-card button[type=submit] { background:#29493b; border-color:#29493b; color:#fff }
+.nc-area-edit-card .nc-area-delete-trigger { margin-inline-end:auto; color:var(--color-danger,#a3342d) }
+.nc-area-coverage { display:grid; justify-items:start; gap:.3rem }
 .nc-area-edit-card button:disabled { opacity:.55; cursor:default }
 .nc-area-edit-card [role=alert] { margin:0; color:#93352f }
 .nc-area-edit-card :focus-visible { outline:2px solid #547988; outline-offset:2px }

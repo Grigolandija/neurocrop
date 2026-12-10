@@ -246,7 +246,18 @@ export default function NodesWorkspace() {
   const setAreaFilter = (id: string) => updateFilter('area', id === 'all' ? '' : id)
   const setStateFilter = (state: string) => updateFilter('state', state === 'all' ? '' : state)
   const [editor, setEditor] = useState<Editor | null>(null)
-  const [registration, setRegistration] = useState<Registration | null>(null)
+  const [registrationDraft, setRegistration] = useState<Registration | null>(null)
+  const requestedRegistration = location.pathname === '/nodes' && filters.get('register') === '1'
+  const registration = canManageNodes ? registrationDraft ?? (
+    requestedRegistration && areas.some(area => area.id === areaFilter)
+      ? {areaId: areaFilter, sectionId: '', devEui: ''}
+      : null
+  ) : null
+
+  function closeRegistration() {
+    setRegistration(null)
+    if (requestedRegistration) updateFilter('register', '')
+  }
   const [modalError, setModalError] = useState('')
   const [busy, setBusy] = useState(false)
   const [refreshToken, setRefreshToken] = useState(0)
@@ -304,6 +315,7 @@ export default function NodesWorkspace() {
     void load()
     return () => { cancelled = true }
   }, [location.pathname, refreshToken])
+
 
   const routeNodeId = /^\/nodes\/([^/]+)$/.exec(location.pathname)?.[1]
   const openSensorSetup = new URLSearchParams(location.search).get('setup') === 'sensors'
@@ -375,11 +387,7 @@ export default function NodesWorkspace() {
   }
 
   function chooseRegistrationArea(areaId: string) {
-    setRegistration((current) => current ? {
-      ...current,
-      areaId,
-      sectionId:'',
-    } : current)
+    if (registration) setRegistration({ ...registration, areaId, sectionId: '' })
   }
 
   function chooseEditorArea(areaId: string) {
@@ -399,7 +407,7 @@ export default function NodesWorkspace() {
     setBusy(true); setModalError('')
     try {
       await neurocropApi.registerNode({devEui,areaId:registration.areaId,sectionId:registration.sectionId || null})
-      setRegistration(null)
+      closeRegistration()
       setFeedback(`Node ${devEui} registered. It will appear when sensor readings begin arriving.`)
       setRefreshToken((value) => value + 1)
     } catch (mutationError) {
@@ -580,7 +588,7 @@ export default function NodesWorkspace() {
       <StructureFooter visible={visibleNodes.length} total={nodes.length} noun={tx('nodes')}
         onReset={query || areaFilter !== 'all' || stateFilter !== 'all' ? () => navigate('/nodes', {replace: true}) : undefined} />
     </section>
-    {registration ? <RegistrationModal registration={registration} areas={areas} sections={sections} busy={busy} error={modalError} onChange={setRegistration} onAreaChange={chooseRegistrationArea} onClose={() => setRegistration(null)} onSubmit={registerNode} /> : null}
+    {registration ? <RegistrationModal registration={registration} areas={areas} sections={sections} busy={busy} error={modalError} onChange={setRegistration} onAreaChange={chooseRegistrationArea} onClose={closeRegistration} onSubmit={registerNode} /> : null}
   </div>
 }
 
