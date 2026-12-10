@@ -32,9 +32,9 @@
 .nc-area-row > :not(:first-child) { min-width: 0; padding-inline: var(--space-16); }
 .nc-area-name { display: grid; min-width: 0; height: 100%; grid-template-columns: 2.65rem minmax(0,1fr) auto; align-items: center; gap: var(--space-12); padding: 0 var(--space-16); background: transparent; color: var(--color-text); text-align: left; }
 .nc-area-glyph { display: grid; width: 2.65rem; height: 2.65rem; place-items: center; border-radius: .7rem; background: var(--color-info-soft); color: var(--color-info); font-size: var(--type-body); }
-.nc-area-name strong, .nc-area-name small, .nc-area-coverage strong, .nc-area-coverage small { display: block; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.nc-area-name strong, .nc-area-coverage strong { font-size: var(--type-body-sm); font-weight: var(--weight-semibold); }
-.nc-area-name small, .nc-area-coverage small { margin-top: .2rem; color: var(--color-text-tertiary); font-size: var(--type-caption); }
+.nc-area-name strong, .nc-area-name small { display: block; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.nc-area-name strong { font-size: var(--type-body-sm); font-weight: var(--weight-semibold); }
+.nc-area-name small { margin-top: .2rem; color: var(--color-text-tertiary); font-size: var(--type-caption); }
 .nc-area-name > i { color: var(--color-text-tertiary); font-size: var(--type-micro); }
 .nc-area-kind { color: var(--color-text-secondary); font-size: var(--type-body-sm); }
 .nc-area-health { display: flex; align-items: center; gap: var(--space-12); }

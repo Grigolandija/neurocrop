@@ -61,10 +61,12 @@ async function setup(page: Page, role = 'owner') {
   await expect(page.locator('.nc-area-row')).toHaveCount(3)
 }
 
-test('an owner creates and assigns growing groups directly from the Area row',async({page})=>{
+test('an owner manages growing groups from Edit area',async({page})=>{
   await setup(page)
-  const open=page.getByRole('button',{name:'Growing groups · North greenhouse',exact:true})
+  const open=page.getByRole('button',{name:'Edit area · North greenhouse',exact:true})
+  const groups=page.locator('.nc-area-optional-groups > summary')
   await open.click()
+  await groups.click()
   const panel=page.getByRole('region',{name:'Growing groups · North greenhouse',exact:true})
   await panel.getByLabel('New group name').fill('Seedlings')
   await panel.getByRole('button',{name:'Create group'}).click()
@@ -85,6 +87,7 @@ test('an owner creates and assigns growing groups directly from the Area row',as
   await expect(page).toHaveURL(/\/areas$/)
   await page.reload()
   await open.click()
+  await groups.click()
   await expect(panel).toContainText('Cucumber zone')
   await expect(panel).toContainText('Seedlings')
 })
@@ -124,6 +127,9 @@ test('rename from the directory, cancel with Escape, and keep filters when retur
 
 test('area groups are read-only for a viewer',async({page})=>{
   await setup(page,'viewer')
+  await expect(page.locator('.nc-area-list-head')).toContainText('Sensors')
+  await expect(page.locator('.nc-area-row .nc-area-coverage')).toHaveText(['1 of 1 reporting','0 of 1 reporting','No sensors'])
+  await expect(page.locator('.nc-area-row').last().locator('.nc-area-coverage button')).toHaveCount(0)
   await expect(page.getByRole('button',{name:/Edit area/})).toHaveCount(0)
   await expect(page.getByRole('button',{name:'Growing groups · North greenhouse',exact:true})).toHaveCount(0)
 })

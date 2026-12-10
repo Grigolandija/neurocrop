@@ -22,6 +22,7 @@ type AreaRow = {
   id: string
   name: string
   kind: string
+  nodeDataAvailable: boolean
   profileLabel: string
   location: string
   createdAt: string
@@ -102,6 +103,14 @@ function healthCopy(health: Health) {
   if (health === 'critical') return tx('Action required')
   if (health === 'attention') return tx('Watch')
   return tx('Not configured')
+}
+
+function sensorSummary(area: AreaRow, lt: boolean) {
+  if (!area.nodeDataAvailable) return lt ? 'Duomenys nepasiekiami' : 'Data unavailable'
+  if (!area.nodeCount) return lt ? 'Jutiklių nėra' : 'No sensors'
+  return lt
+    ? `${area.reportingCount} iš ${area.nodeCount} siunčia duomenis`
+    : `${area.reportingCount} of ${area.nodeCount} reporting`
 }
 
 function kindIcon(kind: string) {
@@ -185,6 +194,7 @@ export default function AreasWorkspace() {
             name: text(management.name || dashboard.name || id, 'Unnamed area'),
             kind: text(management.kind || dashboard.kind || management.type || dashboard.type, 'Growing area'),
             location: text(management.location || dashboard.location),
+            nodeDataAvailable: nodesResult.status === 'fulfilled',
             profileLabel: text(profileNames.get(profileId) || profileId),
             createdAt: text(management.created_at || management.createdAt),
             sections: areaSections,
@@ -312,7 +322,7 @@ export default function AreasWorkspace() {
       {status === 'ready' && areas.length && !visibleAreas.length ? <div className="nc-areas-empty compact"><i className="fa-solid fa-filter-circle-xmark" /><h2>{tx("No matching areas")}</h2><p>{tx("Clear the search or health filter to see the full directory.")}</p><button type="button" onClick={() => { setQuery(''); setHealthFilter('all') }}>{tx("Clear filters")}</button></div> : null}
 
       {status === 'ready' && visibleAreas.length ? <div className="nc-area-list">
-        <div className="nc-area-list-head"><span>{tx("Area")}</span><span>{lt ? 'Auginimo profilis' : 'Crop profile'}</span><span>{tx("Coverage")}</span><span>{tx("Health")}</span><span>{tx("Area Map")}</span><span /></div>
+        <div className="nc-area-list-head"><span>{tx("Area")}</span><span>{lt ? 'Auginimo profilis' : 'Crop profile'}</span><span>{lt ? 'Jutikliai' : 'Sensors'}</span><span>{tx("Health")}</span><span>{tx("Area Map")}</span><span /></div>
         {visibleAreas.map((area) => <article className={expandedId === area.id ? 'expanded' : ''} key={area.id}>
           <div className="nc-area-row">
             <div className="nc-area-identity"><button type="button" className="nc-area-name" onClick={() => setExpandedId(expandedId === area.id ? null : area.id)} aria-expanded={expandedId === area.id}>
@@ -321,7 +331,9 @@ export default function AreasWorkspace() {
               <i className={`fa-solid fa-chevron-${expandedId === area.id ? 'up' : 'down'}`} />
             </button>{canEdit && <button className="nc-rename-toggle" type="button" aria-label={(lt ? 'Redaguoti zoną' : 'Edit area') + ' · ' + area.name} onClick={() => openEdit(area)}><i className="fa-solid fa-pen" aria-hidden="true" />{lt ? 'Redaguoti' : 'Edit'}</button>}</div>
             <span className="nc-area-kind">{area.profileLabel || (lt ? 'Nepasirinktas' : 'Not selected')}</span>
-            <span className="nc-area-coverage">{canEdit ? <button className="nc-area-group-button" type="button" aria-haspopup="dialog" aria-label={`${tx("Growing groups")} · ${area.name}`} onClick={() => openEdit(area, true)}><i className="fa-solid fa-layer-group" aria-hidden="true" /> {tx("Growing groups")} · {area.sectionCount}</button> : <strong>{area.sectionCount} {tx("groups")}</strong>}<small><button type="button" className="nc-area-nodes-link" disabled={!workspaceReady} onClick={()=>navigate('/nodes?area='+encodeURIComponent(area.id))}>{area.nodeCount} {tx('nodes')}</button> · {area.reportingCount} {tx("reporting")}</small></span>
+            <span className="nc-area-coverage">{area.nodeCount > 0
+              ? <button type="button" className="nc-area-nodes-link" disabled={!workspaceReady} onClick={() => navigate('/nodes?area=' + encodeURIComponent(area.id))}>{sensorSummary(area, lt)}</button>
+              : sensorSummary(area, lt)}</span>
             <span className="nc-area-health">{area.score !== null ? <b>{area.score}</b> : <b>—</b>}<i data-health={area.health}>{healthCopy(area.health)}</i></span>
             <div className="nc-area-map-state" data-state={area.mapConfigured ? 'active' : 'setup'}>
               <span><i />{area.mapConfigured ? tx("Active") : tx("Setup required")}</span>
@@ -342,7 +354,7 @@ export default function AreasWorkspace() {
           </div>
           {expandedId === area.id ? <div className="nc-area-detail">
             <div><p>{tx("Environment")}</p><strong>{area.kind}</strong><span>{area.location ||tx("No location details added")}</span></div>
-            <div><p>{tx("Coverage")}</p><strong>{area.sectionCount} {tx("groups ·")} {area.nodeCount} {tx("nodes")}</strong><span>{area.nodeCount ? `${area.reportingCount} of ${area.nodeCount} nodes currently reporting` :tx("No hardware assigned yet")}</span></div>
+            <div><p>{lt ? 'Jutikliai' : 'Sensors'}</p><strong>{sensorSummary(area, lt)}</strong></div>
             <div><p>{tx("Health")}</p><strong>{healthCopy(area.health)}{area.score !== null ? ` · ${area.score}/100` : ''}</strong><span>{area.health === 'stable' ?tx("All available signals are within expected state.") : area.health === 'unconfigured' ?tx("Assign Nodes and a crop profile to begin monitoring.") :tx("Review the Area profile and reporting hardware.")}</span></div>
             <nav>{canEdit && <button type="button" onClick={() => addSection(area)}><i className="fa-solid fa-plus" />{tx("Add growing group")}</button>}{greenhouseMapBeta ? <button type="button" onClick={() => navigate(`/farm-plan?area=${encodeURIComponent(area.id)}&layout=1`)}><i className="fa-solid fa-draw-polygon" />{tx("Open Area Map")}</button> : null}{canEdit && <button type="button" onClick={() => openEdit(area)}><i className="fa-solid fa-pen" />{tx("Edit area")}</button>}</nav>
           </div> : null}
