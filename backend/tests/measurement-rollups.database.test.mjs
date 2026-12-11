@@ -25,6 +25,11 @@ test('partial history buckets use only raw samples inside the inclusive interval
     assert.deepEqual((await series('12:58', '14:01', 60)).map(p => p.value), [20, 25, 30]);
     assert.deepEqual((await series('12:58', '14:01', 240)).map(p => p.value), [25]);
     assert.deepEqual((await series('12:59', '13:00', 60)).map(p => p.value), [20, 24]);
+    const combined = await getMeasurementRollupSeries(
+      ['test-node'], 'airTemp', at('12:58'), at('13:59'), 240, { includeHourly: true }
+    );
+    assert.deepEqual(combined.points.map(point => point.value), [70 / 3]);
+    assert.deepEqual(combined.hourly.map(point => point.value), [20, 25]);
   } finally {
     pool.query = originalQuery;
     await client.query('ROLLBACK');

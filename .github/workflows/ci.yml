@@ -86,6 +86,10 @@ jobs:
       TENANT_A_PASSWORD: NeuroCrop-CI-Password-2026
       TENANT_B_EMAIL: tenant-b@ci.neurocrop.test
       TENANT_B_PASSWORD: NeuroCrop-CI-Password-2026
+      TENANT_VIEWER_EMAIL: tenant-viewer@ci.neurocrop.test
+      TENANT_VIEWER_PASSWORD: NeuroCrop-CI-Password-2026
+      TENANT_SWITCH_EMAIL: tenant-switch@ci.neurocrop.test
+      TENANT_SWITCH_PASSWORD: NeuroCrop-CI-Password-2026
       CHIRPSTACK_API_URL: http://127.0.0.1:8099/api
       CHIRPSTACK_API_TOKEN: ci-token
       CHIRPSTACK_APPLICATION_ID: ci-application

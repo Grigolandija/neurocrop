@@ -137,3 +137,153 @@ test('tenant A cannot discover or access tenant B resources', { skip: !configure
     assert.equal(nodePatch.status, 404, 'Tenant A could update tenant B node');
   }
 });
+
+const viewerFixture = {
+  email: process.env.TENANT_VIEWER_EMAIL || '',
+  password: process.env.TENANT_VIEWER_PASSWORD || ''
+};
+
+const switchingFixture = {
+  email: process.env.TENANT_SWITCH_EMAIL || '',
+  password: process.env.TENANT_SWITCH_PASSWORD || ''
+};
+
+const farmA = { id: 'org-ci-a', area: 'area-ci-a', section: 'section-ci-a', node: '00000000000000a1', nodeName: 'CI Node A' };
+const farmB = { id: 'org-ci-b', area: 'area-ci-b', section: 'section-ci-b', node: '00000000000000b1', nodeName: 'CI Node B' };
+
+function sessionCookie(response) {
+  const values = response.headers.getSetCookie?.() ?? [response.headers.get('set-cookie')];
+  const cookie = values.find(value => value?.startsWith('neurocrop_session='));
+  assert.ok(cookie, 'Expected a NeuroCrop session cookie');
+  return cookie.split(';', 1)[0];
+}
+
+function write(cookie, method, path, body) {
+  return api(cookie, path, { method, body: JSON.stringify(body) });
+}
+
+async function assertActiveFarm(cookie, farm, role) {
+  const { user } = await json(cookie, '/auth/me');
+  assert.equal(user.organizationId, farm.id);
+  assert.equal(user.role, role);
+}
+
+async function assertFarmReads(cookie, own, other) {
+  const [dashboard, inventory, sections, areas] = await Promise.all([
+    json(cookie, '/dashboard'),
+    json(cookie, '/nodes'),
+    json(cookie, '/sections'),
+    json(cookie, '/areas')
+  ]);
+  const ids = collectDashboardIds(dashboard);
+  assert.ok(ids.areaIds.has(own.area));
+  assert.ok(ids.sectionIds.has(own.section));
+  assert.ok(ids.nodeIds.has(own.node));
+  assert.ok(!ids.areaIds.has(other.area));
+  assert.ok(!ids.sectionIds.has(other.section));
+  assert.ok(!ids.nodeIds.has(other.node));
+  for (const [actual, permitted, forbidden] of [
+    [inventory.nodes.map(node => node.devEui), own.node, other.node],
+    [sections.sections.map(section => section.id), own.section, other.section],
+    [areas.areas.map(area => area.id), own.area, other.area]
+  ]) {
+    assert.ok(actual.includes(permitted));
+    assert.ok(!actual.includes(forbidden));
+  }
+
+  const ownHistory = await json(cookie, `/history?sectionId=${own.section}&devEui=${own.node}&metric=airTemp`);
+  assert.ok(ownHistory.points.some(point => Number.isFinite(point.value)));
+  const csv = await api(cookie, `/exports/measurements.csv?areaId=${own.area}&layout=table&metrics=airTemp`);
+  assert.equal(csv.status, 200);
+  const content = await csv.text();
+  assert.ok(content.includes(own.nodeName));
+  assert.ok(!content.includes(other.nodeName));
+
+  for (const path of [
+    `/nodes/${other.node}/sensors`,
+    `/areas/${other.area}/map`,
+    `/history?sectionId=${other.section}&metric=airTemp`,
+    `/history?sectionId=${own.section}&devEui=${other.node}&metric=airTemp`,
+    `/exports/measurements.csv?areaId=${other.area}`,
+    `/exports/measurements.csv?sectionId=${other.section}`
+  ]) {
+    const response = await api(cookie, path);
+    assert.equal(response.status, 404, path);
+    await response.body?.cancel();
+  }
+  const exportWithForeignNode = await api(cookie, `/exports/measurements.csv?areaId=${own.area}&devEuis=${other.node}`);
+  assert.equal(exportWithForeignNode.status, 400);
+  const forgedContext = await api(cookie, `/sections?organizationId=${other.id}`, {
+    headers: { 'X-Organization-Id': other.id }
+  });
+  assert.equal(forgedContext.status, 200);
+  const { sections: scopedSections } = await forgedContext.json();
+  assert.ok(scopedSections.some(section => section.id === own.section));
+  assert.ok(!scopedSections.some(section => section.id === other.section));
+}
+
+async function assertViewerCannotWrite(cookie, farm, foreignFarm) {
+  for (const [method, path, body] of [
+    ['POST', '/areas', { name: 'Viewer write denied' }],
+    ['PATCH', `/areas/${farm.area}`, { name: 'Viewer write denied' }],
+    ['DELETE', `/areas/${farm.area}`, {}],
+    ['PATCH', `/sections/${farm.section}`, { areaId: farm.area, name: 'Viewer write denied' }],
+    ['PATCH', `/nodes/${farm.node}`, { name: 'Viewer write denied' }],
+    ['PATCH', `/nodes/${farm.node}/sensors/sht45`, { heightCm: 200 }],
+    ['PATCH', '/farm-plan', { revision: 1, plan: {} }],
+    ['PATCH', `/areas/${farm.area}/map`, { revision: 1 }],
+    ['POST', '/crop-profiles', { id: 'viewer-denied', name: 'Viewer write denied' }],
+    ['POST', '/interventions', { sectionId: farm.section, actionType: 'CHECK_VENTILATION' }],
+    ['POST', `/alerts/${encodeURIComponent(`metric:${farm.area}:${farm.section}:airTemp`)}/acknowledge`, {}],
+    ['POST', '/diagnostic-reports', { areaId: farm.area }],
+    ['PATCH', '/organization', { name: 'Viewer write denied' }],
+    ['PATCH', `/areas/${foreignFarm.area}`, { name: 'Viewer write denied' }]
+  ]) {
+    const result = await write(cookie, method, path, body);
+    assert.equal(result.status, 403, `${method} ${path}`);
+    const payload = await result.json();
+    assert.equal(payload.error?.code, 'FORBIDDEN', `${method} ${path}`);
+  }
+}
+
+test('single-farm viewer can read own telemetry but cannot switch or write', { skip: !configured }, async () => {
+  assert.ok(viewerFixture.email && viewerFixture.password, 'Set TENANT_VIEWER_EMAIL and TENANT_VIEWER_PASSWORD');
+  const cookie = await login(viewerFixture);
+  await assertActiveFarm(cookie, farmA, 'viewer');
+  const { organizations } = await json(cookie, '/auth/organizations');
+  assert.deepEqual(organizations.map(({ id, role }) => [id, role]), [[farmA.id, 'viewer']]);
+  const denied = await write(cookie, 'POST', '/auth/switch-organization', { organizationId: farmB.id });
+  assert.equal(denied.status, 403);
+  assert.equal(denied.headers.get('set-cookie'), null);
+  await assertActiveFarm(cookie, farmA, 'viewer');
+  await assertFarmReads(cookie, farmA, farmB);
+  await assertViewerCannotWrite(cookie, farmA, farmB);
+});
+
+test('switching from owner to viewer scopes reads and permissions to the selected farm', { skip: !configured }, async () => {
+  assert.ok(switchingFixture.email && switchingFixture.password, 'Set TENANT_SWITCH_EMAIL and TENANT_SWITCH_PASSWORD');
+  const ownerCookie = await login(switchingFixture);
+  const independentOwnerCookie = await login(switchingFixture);
+  await assertActiveFarm(ownerCookie, farmA, 'owner');
+  await assertFarmReads(ownerCookie, farmA, farmB);
+  const foreignWrite = await write(ownerCookie, 'PATCH', `/areas/${farmB.area}`, { name: 'Owner scope denied' });
+  assert.equal(foreignWrite.status, 404);
+
+  // A positive write control keeps the viewer assertions from passing on a broken route.
+  const ownerWrite = await write(ownerCookie, 'PATCH', `/areas/${farmA.area}`, { name: 'CI Area A' });
+  assert.equal(ownerWrite.status, 200);
+
+  const changed = await write(ownerCookie, 'POST', '/auth/switch-organization', { organizationId: farmB.id });
+  assert.equal(changed.status, 200);
+  const viewerCookie = sessionCookie(changed);
+  const revoked = await api(ownerCookie, '/auth/me');
+  assert.equal(revoked.status, 401);
+  await assertActiveFarm(independentOwnerCookie, farmA, 'owner');
+  await assertActiveFarm(viewerCookie, farmB, 'viewer');
+  await assertFarmReads(viewerCookie, farmB, farmA);
+  await assertViewerCannotWrite(viewerCookie, farmB, farmA);
+
+  const restored = await write(viewerCookie, 'POST', '/auth/switch-organization', { organizationId: farmA.id });
+  assert.equal(restored.status, 200);
+  await assertActiveFarm(sessionCookie(restored), farmA, 'owner');
+});

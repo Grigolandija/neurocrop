@@ -11,6 +11,8 @@ import { query, pool } from './db.js';
 import { calcVPD, calcDewPoint, calcAbsoluteHumidity } from './calculations.js';
 import { meanValue } from './statistics.js';
 import { METRIC_LABELS, METRIC_MAP, METRIC_UNITS, METRIC_TO_COLUMN, METRIC_INTERVAL_SEC, METRIC_SENSOR_KEYS } from './metrics.js';
+import { METRIC_DEFINITIONS } from './metric-registry.js';
+import { fiveMinuteExportRows } from './measurement-export-intervals.js';
 import {
   createUserSession,
   findUserForLogin,
@@ -2671,8 +2673,21 @@ function historyPresenceCondition(metric) {
 }
 
 async function getSectionHistoryScope(sectionId, organizationId, { includeArchived = true } = {}) {
-  const allDevEuis = await getSectionDevEuis(sectionId, organizationId, { includeArchived });
-  if (!allDevEuis.length) return { allDevEuis, contexts: new Map() };
+
+  const [legacyDevEuis, { rows: historical }] = await Promise.all([
+    getSectionDevEuis(sectionId, organizationId, { includeArchived }),
+    query(
+      `SELECT dc.id, dc.node_id
+       FROM diagnostic_contexts dc
+       LEFT JOIN nodes n ON n.organization_id=dc.organization_id AND n.dev_eui=dc.node_id
+       WHERE dc.organization_id=$1 AND dc.section_id=$2
+         AND ($3::boolean OR n.archived_at IS NULL)`,
+      [organizationId, sectionId, includeArchived]
+    )
+  ]);
+  const allDevEuis = [...new Set([...legacyDevEuis, ...historical.map(row => row.node_id)])];
+  const scope = { organizationId, sectionId, legacyDevEuis, contextIds: historical.map(row => row.id) };
+  if (!allDevEuis.length) return { ...scope, allDevEuis, contexts: new Map() };
   const { rows } = await query(
     `SELECT node_dev_eui, port, medium, target_type, target_name, spatial_scope,
             depth_cm, height_cm, use_for_section_score, allow_spatial_interpolation
@@ -2680,7 +2695,15 @@ async function getSectionHistoryScope(sectionId, organizationId, { includeArchiv
      WHERE organization_id=$1 AND node_dev_eui=ANY($2::text[])`,
     [organizationId, allDevEuis]
   );
-  return { allDevEuis, contexts: sensorConfigsByNode(rows) };
+  return { ...scope, allDevEuis, contexts: sensorConfigsByNode(rows) };
+}
+
+// Captured context identifies the original section. Only legacy readings lack it.
+const HISTORY_SECTION_FILTER = `(diagnostic_context_id = ANY($4::text[])
+  OR (diagnostic_context_id IS NULL AND dev_eui = ANY($5::text[])))`;
+
+function historyQueryParams(devEuis, from, to, scope) {
+  return [devEuis, from, to, scope.contextIds, scope.legacyDevEuis];
 }
 
 function aggregateHistoryDevEuis(scope, metric) {
@@ -2702,18 +2725,31 @@ function validVpdSqlCondition() {
   return `temperature BETWEEN -80 AND 80 AND humidity BETWEEN 0 AND 100`;
 }
 
-async function addMeasuredMaximum(points, devEuis, metric, from, to, stepMinutes) {
+async function addMeasuredMaximum(points, devEuis, metric, from, to, stepMinutes, historyScope) {
   if (!points.length) return points;
   const isVpd = metric === 'vpd';
   const value = isVpd ? `CASE WHEN ${validVpdSqlCondition()} THEN ${VPD_SQL_EXPRESSION} END` : METRIC_TO_COLUMN[metric];
   if (!isVpd && !Object.hasOwn(METRIC_TO_COLUMN, metric)) return points;
   const presence = isVpd ? historicalSensorPresenceCondition('sht45') : historyPresenceCondition(metric);
+  // Match the partial peak indexes. The first eligible observation of each
+  // device is enough to find the section-wide peak, including its exact time.
+  const indexed = metric === 'airTemp' || metric === 'soilEc';
+  const sql = indexed
+    ? `SELECT peak.time, peak.value FROM unnest($1::text[]) AS device(id)
+       CROSS JOIN LATERAL (
+         SELECT time, ${value} AS value FROM measurements
+         WHERE dev_eui=device.id AND time BETWEEN $2 AND $3 AND ${HISTORY_SECTION_FILTER}
+           AND ${presence} AND ${value} IS NOT NULL
+         ORDER BY ${value} DESC, time ASC LIMIT 1
+       ) peak
+       ORDER BY peak.value DESC, peak.time ASC, device.id ASC LIMIT 1`
+    : `SELECT time, ${value} AS value FROM measurements
+       WHERE dev_eui = ANY($1::text[]) AND time BETWEEN $2 AND $3 AND ${HISTORY_SECTION_FILTER}
+         AND ${presence} AND (${value}) IS NOT NULL
+       ORDER BY value DESC, time ASC, dev_eui ASC LIMIT 1`;
   const { rows: [peak] } = await query(
-    `SELECT time, ${value} AS value FROM measurements
-     WHERE dev_eui = ANY($1::text[]) AND time BETWEEN $2 AND $3
-       AND ${presence} AND (${value}) IS NOT NULL
-     ORDER BY value DESC, time ASC, dev_eui ASC LIMIT 1`,
-    [devEuis, from, to]
+    sql,
+    historyQueryParams(devEuis, from, to, historyScope)
   );
   if (!peak || !Number.isFinite(Number(peak.value))) return points;
   const width = stepMinutes * 60_000;
@@ -2775,7 +2811,7 @@ app.get('/history', requireAuth, async (req, res) => {
 
     const bucketExpression = `to_timestamp(floor(extract(epoch FROM time) / ${bucketSeconds}) * ${bucketSeconds})`;
     let points;
-    const rollupPoints = await getMeasurementRollupSeries(devEuis, metric, from, to, stepMinutes);
+    const rollupPoints = await getMeasurementRollupSeries(devEuis, metric, from, to, stepMinutes, { historyScope });
 
     if (rollupPoints) {
       points = rollupPoints.map((point) => ({
@@ -2790,7 +2826,7 @@ app.get('/history', requireAuth, async (req, res) => {
                   percentile_cont(0.5) WITHIN GROUP (ORDER BY ${VPD_SQL_EXPRESSION}) AS value
            FROM measurements
            WHERE dev_eui = ANY($1)
-             AND time BETWEEN $2 AND $3
+             AND time BETWEEN $2 AND $3 AND ${HISTORY_SECTION_FILTER}
              AND temperature IS NOT NULL
              AND humidity IS NOT NULL
              AND ${historicalSensorPresenceCondition('sht45')}
@@ -2803,7 +2839,7 @@ app.get('/history', requireAuth, async (req, res) => {
                     AVG(${VPD_SQL_EXPRESSION}) AS value
              FROM measurements
              WHERE dev_eui = ANY($1)
-               AND time BETWEEN $2 AND $3
+               AND time BETWEEN $2 AND $3 AND ${HISTORY_SECTION_FILTER}
                AND temperature IS NOT NULL
                AND humidity IS NOT NULL
                AND ${historicalSensorPresenceCondition('sht45')}
@@ -2814,7 +2850,7 @@ app.get('/history', requireAuth, async (req, res) => {
            FROM node_values
            GROUP BY observed_at
            ORDER BY observed_at ASC`,
-        [devEuis, from, to]);
+        historyQueryParams(devEuis, from, to, historyScope));
       points = rows.map((row) => ({
         observedAt: row.observed_at,
         receivedAt: row.observed_at,
@@ -2835,7 +2871,7 @@ app.get('/history', requireAuth, async (req, res) => {
                     AVG(${column}) AS value
              FROM measurements
              WHERE dev_eui = ANY($1)
-               AND time BETWEEN $2 AND $3
+               AND time BETWEEN $2 AND $3 AND ${HISTORY_SECTION_FILTER}
                AND ${column} IS NOT NULL
                AND ${presence}
              GROUP BY observed_at, dev_eui
@@ -2848,12 +2884,12 @@ app.get('/history', requireAuth, async (req, res) => {
                   ${aggregation} AS value
            FROM measurements
            WHERE dev_eui = ANY($1)
-             AND time BETWEEN $2 AND $3
+             AND time BETWEEN $2 AND $3 AND ${HISTORY_SECTION_FILTER}
              AND ${column} IS NOT NULL
              AND ${presence}
            GROUP BY observed_at
            ORDER BY observed_at ASC`,
-        [devEuis, from, to]);
+        historyQueryParams(devEuis, from, to, historyScope));
       points = rows.map((row) => ({
         observedAt: row.observed_at,
         receivedAt: row.observed_at,
@@ -2871,7 +2907,7 @@ app.get('/history', requireAuth, async (req, res) => {
       aggregation: `${requestedDevEui ? 'node' : metric === 'lux' ? 'section_peak' : 'section_average'}_${stepMinutes}m`,
       stepMinutes,
       points: withHistoryGaps(req.query.includeMaximum === 'true'
-        ? await addMeasuredMaximum(points, devEuis, metric, from, to, stepMinutes)
+        ? await addMeasuredMaximum(points, devEuis, metric, from, to, stepMinutes, historyScope)
         : points, metric, stepMinutes),
       revision: `history-${Date.now()}`
     });
@@ -2922,10 +2958,10 @@ function analyticsStateForValue(value, rule) {
   return 'optimal';
 }
 
-async function getMetricHistoryBuckets(devEuis, metric, from, to, stepMinutes, options = {}) {
+async function getMetricHistoryBuckets(devEuis, metric, from, to, stepMinutes, historyScope, options = {}) {
   const column = METRIC_TO_COLUMN[metric] || (metric === 'vpd' ? 'vpd' : null);
-  if (!column) return [];
-  const rollupPoints = await getMeasurementRollupSeries(devEuis, metric, from, to, stepMinutes, options);
+  if (!column || !devEuis.length) return options.includeHourly ? { points: [], hourly: [] } : [];
+  const rollupPoints = await getMeasurementRollupSeries(devEuis, metric, from, to, stepMinutes, { ...options, historyScope });
   if (rollupPoints) return rollupPoints;
   const bucketSeconds = stepMinutes * 60;
   const bucketExpression = `to_timestamp(floor(extract(epoch FROM time) / ${bucketSeconds}) * ${bucketSeconds})`;
@@ -2938,7 +2974,7 @@ async function getMetricHistoryBuckets(devEuis, metric, from, to, stepMinutes, o
                 AVG(${VPD_SQL_EXPRESSION}) AS value
          FROM measurements
          WHERE dev_eui = ANY($1)
-           AND time BETWEEN $2 AND $3
+           AND time BETWEEN $2 AND $3 AND ${HISTORY_SECTION_FILTER}
            AND temperature IS NOT NULL AND humidity IS NOT NULL
            AND ${historicalSensorPresenceCondition('sht45')}
            AND ${validVpdSqlCondition()}
@@ -2948,7 +2984,7 @@ async function getMetricHistoryBuckets(devEuis, metric, from, to, stepMinutes, o
        FROM node_values
        GROUP BY observed_at
        ORDER BY observed_at ASC`,
-      [devEuis, from, to]
+      historyQueryParams(devEuis, from, to, historyScope)
     );
     return rows.map((row) => ({ observedAt: row.observed_at, value: Number(row.value) }));
   }
@@ -2959,7 +2995,7 @@ async function getMetricHistoryBuckets(devEuis, metric, from, to, stepMinutes, o
     ? `SELECT ${bucketExpression} AS observed_at, MAX(${column}) AS value
        FROM measurements
        WHERE dev_eui = ANY($1)
-         AND time BETWEEN $2 AND $3
+         AND time BETWEEN $2 AND $3 AND ${HISTORY_SECTION_FILTER}
          AND ${column} IS NOT NULL
          AND ${presence}
        GROUP BY observed_at
@@ -2970,7 +3006,7 @@ async function getMetricHistoryBuckets(devEuis, metric, from, to, stepMinutes, o
                 AVG(${column}) AS value
          FROM measurements
          WHERE dev_eui = ANY($1)
-           AND time BETWEEN $2 AND $3
+           AND time BETWEEN $2 AND $3 AND ${HISTORY_SECTION_FILTER}
            AND ${column} IS NOT NULL
            AND ${presence}
          GROUP BY observed_at, dev_eui
@@ -2979,51 +3015,60 @@ async function getMetricHistoryBuckets(devEuis, metric, from, to, stepMinutes, o
        FROM node_values
        GROUP BY observed_at
        ORDER BY observed_at ASC`,
-    [devEuis, from, to]);
+    historyQueryParams(devEuis, from, to, historyScope));
   return rows.map((row) => ({ observedAt: row.observed_at, value: Number(row.value) }));
 }
 
-async function getTelemetryEvents(devEuis, from, to) {
-  // Project before the window sort: an inlined CTE carries the large raw JSON
-  // through the sorter instead of these few compact hardware values.
+async function getTelemetryEvents(devEuis, from, to, historyScope) {
+  // Keep the compact projection ahead of the sort without materializing it.
+  // Expand matching rows into individual events after the window scan.
+  // The preceding observation also determines cadence and assignment continuity.
   const { rows } = await query(
-    `WITH raw_samples AS MATERIALIZED (
-       SELECT time,
-              m.dev_eui,
-              profile,
+    `WITH raw_samples AS NOT MATERIALIZED (
+       SELECT m.time, m.dev_eui, m.profile,
+              COALESCE(${HISTORY_SECTION_FILTER}, false) AS in_section,
               lower(COALESCE(raw_object->'error_flags'->>'last_tx_failed', '')) IN ('true', '1') AS tx_failed,
-              COALESCE(
-                CASE
-                  WHEN btrim(COALESCE(raw_object->>'expected_uplink_interval_s', '')) ~ '^[+]?[0-9]+([.][0-9]+)?$'
-                    THEN NULLIF((raw_object->>'expected_uplink_interval_s')::double precision, 0)
-                  ELSE NULL
-                END,
-                300
-              ) AS interval_sec
+              btrim(raw_object->>'expected_uplink_interval_s') AS interval_text
        FROM measurements m
        WHERE m.dev_eui = ANY($1) AND time BETWEEN $2 AND $3
+       OFFSET 0
      ), samples AS (
        SELECT *,
-              LAG(time) OVER node_window AS previous_time,
+              LAG(in_section) OVER node_window AS previously_in_section,
               LAG(profile) OVER node_window AS previous_profile,
               LAG(tx_failed) OVER node_window AS previous_tx_failed,
-              LAG(interval_sec) OVER node_window AS previous_interval_sec
+              LAG(time) OVER node_window AS previous_time,
+              LAG(interval_text) OVER node_window AS previous_interval
        FROM raw_samples
        WINDOW node_window AS (PARTITION BY dev_eui ORDER BY time ASC)
+     ), event_candidates AS MATERIALIZED (
+       SELECT *
+       FROM (
+         SELECT time, dev_eui, profile, previous_profile, previous_time,
+                previously_in_section AND previous_profile <> '' AND profile <> ''
+                  AND previous_profile <> profile AS mode_changed,
+                CASE WHEN previously_in_section AND time > previous_time THEN
+                  date_part('epoch', time - previous_time) > 3 * COALESCE(
+                    CASE previous_interval
+                      WHEN '300' THEN 300::double precision
+                      ELSE CASE WHEN previous_interval ~ '^[+]?[0-9]+([.][0-9]+)?$'
+                        THEN NULLIF(previous_interval::double precision, 0) END
+                    END, 300)
+                END AS delivery_gap,
+                tx_failed AND NOT COALESCE(previous_tx_failed, false) AS transmission_failed
+         FROM samples
+         WHERE in_section
+       ) candidates
+       WHERE mode_changed OR delivery_gap OR transmission_failed
      ), events AS (
        SELECT time AS occurred_at, event.event_order, event.type, event.severity,
               dev_eui, event.from_profile, event.to_profile, event.duration_minutes
-       FROM samples
+       FROM event_candidates
        CROSS JOIN LATERAL (VALUES
-         (1, 'reporting_mode_changed', 'info', previous_profile, profile, NULL::integer,
-          previous_profile IS NOT NULL AND previous_profile <> ''
-          AND profile IS NOT NULL AND profile <> '' AND previous_profile <> profile),
+         (1, 'reporting_mode_changed', 'info', previous_profile, profile, NULL::integer, mode_changed),
          (2, 'delivery_gap', 'warning', NULL, NULL,
-          ROUND(EXTRACT(EPOCH FROM (time - previous_time)) / 60)::integer,
-          previous_time IS NOT NULL
-          AND EXTRACT(EPOCH FROM (time - previous_time)) > previous_interval_sec * 3),
-         (3, 'transmission_failed', 'warning', NULL, NULL, NULL::integer,
-          tx_failed=true AND COALESCE(previous_tx_failed, false)=false)
+          CASE WHEN delivery_gap THEN ROUND(EXTRACT(EPOCH FROM (time - previous_time)) / 60)::integer END, delivery_gap),
+         (3, 'transmission_failed', 'warning', NULL, NULL, NULL::integer, transmission_failed)
        ) AS event(event_order, type, severity, from_profile, to_profile, duration_minutes, matched)
        WHERE event.matched
      ), latest AS (
@@ -3032,7 +3077,7 @@ async function getTelemetryEvents(devEuis, from, to) {
      SELECT occurred_at, type, severity, dev_eui, from_profile, to_profile, duration_minutes
      FROM latest
      ORDER BY occurred_at ASC, event_order ASC`,
-    [devEuis, from, to]
+    historyQueryParams(devEuis, from, to, historyScope)
   );
   return rows.map((row) => ({
     occurredAt: row.occurred_at,
@@ -3045,20 +3090,20 @@ async function getTelemetryEvents(devEuis, from, to) {
   }));
 }
 
-async function getReportingModeTimeline(devEuis, from, to) {
+async function getReportingModeTimeline(devEuis, from, to, historyScope) {
   const { rows } = await query(
     `WITH seed_samples AS (
        SELECT DISTINCT ON (m.dev_eui) m.time, m.dev_eui, m.profile
        FROM measurements m
        WHERE m.dev_eui = ANY($1)
-         AND m.time < $2
+         AND m.time < $2 AND ${HISTORY_SECTION_FILTER}
          AND NULLIF(btrim(m.profile), '') IS NOT NULL
        ORDER BY m.dev_eui, m.time DESC
      ), window_samples AS (
        SELECT m.time, m.dev_eui, m.profile
        FROM measurements m
        WHERE m.dev_eui = ANY($1)
-         AND m.time BETWEEN $2 AND $3
+         AND m.time BETWEEN $2 AND $3 AND ${HISTORY_SECTION_FILTER}
          AND NULLIF(btrim(m.profile), '') IS NOT NULL
      ), raw_samples AS (
        SELECT * FROM seed_samples
@@ -3082,7 +3127,7 @@ async function getReportingModeTimeline(devEuis, from, to) {
      WHERE sample_order=1 OR previous_profile IS DISTINCT FROM profile
      ORDER BY dev_eui ASC, occurred_at ASC
      LIMIT 1000`,
-    [devEuis, from, to]
+    historyQueryParams(devEuis, from, to, historyScope)
   );
   return rows.map((row) => ({
     occurredAt: row.occurred_at,
@@ -3122,16 +3167,17 @@ app.get('/analytics/section', requireAuth, async (req, res) => {
     const devEuis = aggregateHistoryDevEuis(historyScope, metric);
     timing.mark('setup', 'section and profile');
 
+    const includeHourly = stepMinutes > 60;
     const pointsPromise = measureAnalyticsSource(
-      () => getMetricHistoryBuckets(devEuis, metric, from, to, stepMinutes)
+      () => getMetricHistoryBuckets(devEuis, metric, from, to, stepMinutes, historyScope, { includeHourly })
     );
-    const heatmapPointsPromise = stepMinutes === 60
+    const heatmapPointsPromise = stepMinutes >= 60
       ? pointsPromise
-      : measureAnalyticsSource(() => getMetricHistoryBuckets(devEuis, metric, from, to, 60));
-    const eventsPromise = measureAnalyticsSource(() => getTelemetryEvents(historyScope.allDevEuis, from, to));
+      : measureAnalyticsSource(() => getMetricHistoryBuckets(devEuis, metric, from, to, 60, historyScope));
+    const eventsPromise = measureAnalyticsSource(() => getTelemetryEvents(historyScope.allDevEuis, from, to, historyScope));
     const includeReportingModes = String(req.query.includeReportingModes || '').trim().toLowerCase() === 'true';
     const reportingModesPromise = includeReportingModes
-      ? measureAnalyticsSource(() => getReportingModeTimeline(historyScope.allDevEuis, from, to))
+      ? measureAnalyticsSource(() => getReportingModeTimeline(historyScope.allDevEuis, from, to, historyScope))
       : Promise.resolve({ value: [], durationMs: 0 });
     const [pointsResult, heatmapResult, eventsResult, reportingModesResult] = await Promise.all([
       pointsPromise,
@@ -3143,13 +3189,13 @@ app.get('/analytics/section', requireAuth, async (req, res) => {
     timing.add('series', pointsResult.durationMs, 'trend buckets');
     timing.add(
       'heatmap',
-      stepMinutes === 60 ? 0 : heatmapResult.durationMs,
-      stepMinutes === 60 ? 'reused' : 'hour buckets'
+      stepMinutes >= 60 ? 0 : heatmapResult.durationMs,
+      stepMinutes === 60 ? 'reused' : includeHourly ? 'included in series' : 'hour buckets'
     );
     timing.add('events', eventsResult.durationMs, 'filtered in database');
     timing.add('modes', reportingModesResult.durationMs, 'reporting mode timeline');
-    const points = pointsResult.value;
-    const heatmapPoints = heatmapResult.value;
+    const points = includeHourly ? pointsResult.value.points : pointsResult.value;
+    const heatmapPoints = includeHourly ? pointsResult.value.hourly : heatmapResult.value;
     const events = eventsResult.value;
     const reportingModes = reportingModesResult.value;
     const minutesByState = { optimal: 0, warning: 0, critical: 0 };
@@ -3259,6 +3305,7 @@ app.get('/analytics/dynamics', requireAuth, async (req, res) => {
         from,
         to,
         stepMinutes,
+        historyScope,
         { luxAggregation: 'average' }
       )
     ])));
@@ -3375,15 +3422,15 @@ app.get('/analytics/site-comparison', requireAuth, async (req, res) => {
     if (!sectionRows.length) return res.status(404).json({ error: { code: 'NOT_FOUND', message: 'No matching zones found' } });
     const devEuisBySection = await Promise.all(sectionRows.map(async (section) => {
       const historyScope = await getSectionHistoryScope(section.id, organizationId, { includeArchived: true });
-      return { section, devEuis: aggregateHistoryDevEuis(historyScope, metric) };
+      return { section, historyScope, devEuis: aggregateHistoryDevEuis(historyScope, metric) };
     }));
-    const series = await Promise.all(devEuisBySection.filter((item) => item.devEuis.length).map(async ({ section, devEuis }) => {
-      const points = await getMetricHistoryBuckets(devEuis, metric, from, to, stepMinutes);
+    const series = await Promise.all(devEuisBySection.filter((item) => item.devEuis.length).map(async ({ section, devEuis, historyScope }) => {
+      const points = await getMetricHistoryBuckets(devEuis, metric, from, to, stepMinutes, historyScope);
       return {
         sectionId: section.id,
         sectionName: section.name,
         points: withHistoryGaps(req.query.includeMaximum === 'true'
-          ? await addMeasuredMaximum(points, devEuis, metric, from, to, stepMinutes)
+          ? await addMeasuredMaximum(points, devEuis, metric, from, to, stepMinutes, historyScope)
           : points, metric, stepMinutes)
       };
     }));
@@ -3400,21 +3447,23 @@ app.get('/analytics/site-comparison', requireAuth, async (req, res) => {
 function csvEscape(value) {
   let text = String(value ?? '');
   // Prevent spreadsheet applications from interpreting customer-supplied text as formulas.
-  if (/^[=+\-@]/.test(text)) text = `'${text}`;
+  if (typeof value !== 'number' && /^\s*[=+\-@]/.test(text)) text = `'${text}`;
   return /[;"\r\n]/.test(text) ? `"${text.replace(/"/g, '""')}"` : text;
 }
 
+const exportDateTimeFormatter = new Intl.DateTimeFormat('sv-SE', {
+  timeZone: 'Europe/Vilnius',
+  year: 'numeric',
+  month: '2-digit',
+  day: '2-digit',
+  hour: '2-digit',
+  minute: '2-digit',
+  second: '2-digit',
+  hourCycle: 'h23'
+});
+
 function formatExportDateTime(value) {
-  const formatted = new Intl.DateTimeFormat('sv-SE', {
-    timeZone: 'Europe/Vilnius',
-    year: 'numeric',
-    month: '2-digit',
-    day: '2-digit',
-    hour: '2-digit',
-    minute: '2-digit',
-    second: '2-digit',
-    hourCycle: 'h23'
-  }).format(new Date(value)).replace(',', '');
+  const formatted = exportDateTimeFormatter.format(value).replace(',', '');
   const [date = '', time = ''] = formatted.split(' ');
   return { date, time };
 }
@@ -3448,6 +3497,53 @@ function rowReportsExportMetric(row, metric) {
     && normalizeTelemetryNumber(getExportMetricValue(row, metric)) !== null;
 }
 
+app.get('/history/moved-nodes', requireAuth, async (req, res) => {
+  try {
+    const organizationId = getOrganizationId(req);
+    const areaId = String(req.query.areaId || '').trim();
+    const { from, to } = parseAnalyticsWindow(req);
+    const { rows } = await query(
+      `SELECT dc.node_id, dc.section_id,
+              COALESCE(s.name, dc.snapshot->>'sectionName') AS section_name,
+              COALESCE(n.name, dc.snapshot->>'nodeName', dc.node_id) AS node_name,
+              sample.*
+       FROM diagnostic_contexts dc
+       JOIN areas a ON a.organization_id=dc.organization_id AND a.id=dc.area_id
+       LEFT JOIN sections s ON s.organization_id=dc.organization_id AND s.id=dc.section_id
+       LEFT JOIN nodes n ON n.organization_id=dc.organization_id AND n.dev_eui=dc.node_id
+       CROSS JOIN LATERAL (
+         SELECT m.* FROM measurements m
+         WHERE m.diagnostic_context_id=dc.id AND m.dev_eui=dc.node_id
+           AND m.time BETWEEN $3 AND $4
+         ORDER BY m.time DESC LIMIT 1
+       ) sample
+       WHERE dc.organization_id=$1 AND dc.area_id=$2
+         AND (n.dev_eui IS NULL OR n.area_id IS DISTINCT FROM dc.area_id
+           OR n.section_id IS DISTINCT FROM dc.section_id)`,
+      [organizationId, areaId, from, to]
+    );
+    const sensors = new Map();
+    const metrics = [...Object.keys(METRIC_TO_COLUMN), 'vpd'];
+    for (const row of rows) {
+      const key = JSON.stringify([row.node_id, row.section_id]);
+      const sensor = sensors.get(key) || {
+        devEui: row.node_id, name: row.node_name, sectionId: row.section_id, sectionName: row.section_name, metrics: new Set()
+      };
+      for (const metric of metrics) {
+        if (rowReportsExportMetric(row, metric)) sensor.metrics.add(metric);
+      }
+      sensors.set(key, sensor);
+    }
+    res.json({ nodes: [...sensors.values()].map(sensor => ({ ...sensor, metrics: [...sensor.metrics] })) });
+  } catch (e) {
+    console.error('[api] /history/moved-nodes:', e.message);
+    res.status(e.status || 500).json({ error: {
+      code: e.status ? 'VALIDATION_ERROR' : 'DB_ERROR',
+      message: e.status ? e.message : 'Could not load historical sensors'
+    } });
+  }
+});
+
 app.get('/exports/measurements.csv', requireAuth, async (req, res) => {
   try {
     const organizationId = getOrganizationId(req);
@@ -3468,12 +3564,10 @@ app.get('/exports/measurements.csv', requireAuth, async (req, res) => {
       return res.status(400).json({ error: { code: 'VALIDATION_ERROR', message: 'CSV export is limited to 31 days' } });
     }
 
-    let selectedSections;
     let exportName;
     if (sectionId) {
       const section = await getSectionById(sectionId, organizationId);
       if (!section) return res.status(404).json({ error: { code: 'NOT_FOUND', message: 'Unknown sectionId' } });
-      selectedSections = [section];
       exportName = section.name;
     } else {
       const { rows: areaRows } = await query(
@@ -3481,15 +3575,6 @@ app.get('/exports/measurements.csv', requireAuth, async (req, res) => {
         [organizationId, areaId]
       );
       if (!areaRows[0]) return res.status(404).json({ error: { code: 'NOT_FOUND', message: 'Unknown areaId' } });
-      const { rows: sectionRows } = await query(
-        `SELECT s.id, s.name, s.area_id, a.name AS area_name
-         FROM sections s
-         JOIN areas a ON a.id=s.area_id AND a.organization_id=s.organization_id
-         WHERE s.organization_id=$1 AND s.area_id=$2
-         ORDER BY s.created_at ASC`,
-        [organizationId, areaId]
-      );
-      selectedSections = sectionRows;
       exportName = areaRows[0].name;
     }
 
@@ -3513,39 +3598,57 @@ app.get('/exports/measurements.csv', requireAuth, async (req, res) => {
       columns.add(METRIC_TO_COLUMN.humidity);
     }
     const selectedColumns = [...columns];
-    const sectionIds = selectedSections.map((section) => section.id);
     const requestedDevEuis = [...new Set(String(req.query.devEuis || '').split(',').map(normalizeDevEui).filter(Boolean))];
     if (requestedDevEuis.length > 100) {
       return res.status(400).json({ error: { code: 'VALIDATION_ERROR', message: 'Choose no more than 100 nodes per export' } });
     }
-    if (requestedDevEuis.length) {
-      const { rows: allowedNodes } = await query(
-        `SELECT LOWER(dev_eui) AS dev_eui
-         FROM nodes
-         WHERE organization_id=$1 AND section_id = ANY($2) AND LOWER(dev_eui) = ANY($3)`,
-        [organizationId, sectionIds, requestedDevEuis]
-      );
-      if (allowedNodes.length !== requestedDevEuis.length) {
-        return res.status(400).json({ error: { code: 'VALIDATION_ERROR', message: 'One or more selected nodes do not belong to this export scope' } });
-      }
+    const scopeColumn = areaId ? 'area_id' : 'section_id';
+    const scopeId = areaId || sectionId;
+    const { rows: eligibleNodes } = await query(
+      `SELECT DISTINCT ON (dev_eui) dev_eui, node_name
+       FROM (
+         SELECT n.dev_eui, n.name AS node_name, 0 AS priority, n.created_at
+         FROM nodes n WHERE n.organization_id=$1 AND n.${scopeColumn}=$2
+         UNION ALL
+         SELECT dc.node_id, dc.snapshot->>'nodeName', 1, dc.created_at
+         FROM diagnostic_contexts dc WHERE dc.organization_id=$1 AND dc.${scopeColumn}=$2
+       ) candidates
+       WHERE ($3::text[] IS NULL OR dev_eui=ANY($3))
+       ORDER BY dev_eui, priority, created_at DESC`,
+      [organizationId, scopeId, requestedDevEuis.length ? requestedDevEuis : null]
+    );
+    if (requestedDevEuis.length && eligibleNodes.length !== requestedDevEuis.length) {
+      return res.status(400).json({ error: { code: 'VALIDATION_ERROR', message: 'One or more selected nodes do not belong to this export scope' } });
     }
+    const requestedNodes = requestedDevEuis.length ? eligibleNodes : [];
 
     const { rows } = await query(
-      `SELECT m.time, m.dev_eui, m.profile, m.raw_object, n.name AS node_name,
-              s.id AS section_id, s.name AS section_name, a.name AS area_name,
+      `WITH moved_nodes AS (
+         SELECT DISTINCT dc.node_id
+         FROM diagnostic_contexts dc
+         LEFT JOIN nodes n ON n.dev_eui=dc.node_id AND n.organization_id=dc.organization_id
+         WHERE dc.organization_id=$1 AND dc.node_id=ANY($5::text[])
+           AND (n.dev_eui IS NULL OR n.section_id IS DISTINCT FROM dc.section_id
+             OR n.area_id IS DISTINCT FROM dc.area_id)
+       )
+       SELECT m.time, m.dev_eui, m.profile, m.raw_object,
+              COALESCE(n.name, dc.snapshot->>'nodeName', m.dev_eui) AS node_name,
+              s.id AS section_id, COALESCE(s.name, dc.snapshot->>'sectionName', a.name, '') AS section_name,
+              a.name AS area_name, moved.node_id IS NULL AS allow_carry,
               ${selectedColumns.map((column) => `m.${column}`).join(', ')}
        FROM measurements m
-       JOIN nodes n ON n.dev_eui=m.dev_eui
-       JOIN sections s ON s.id=n.section_id AND s.organization_id=n.organization_id
-       JOIN areas a ON a.id=s.area_id AND a.organization_id=s.organization_id
-       WHERE n.organization_id=$1
-         AND n.section_id = ANY($2)
-         AND m.time >= $3
-         AND m.time <= $4
-         AND ($5::text[] IS NULL OR LOWER(n.dev_eui) = ANY($5))
-       ORDER BY m.time ASC, s.name ASC, n.name ASC, m.dev_eui ASC
+       LEFT JOIN diagnostic_contexts dc ON dc.organization_id=$1 AND dc.id=m.diagnostic_context_id
+       LEFT JOIN nodes n ON n.organization_id=$1 AND n.dev_eui=m.dev_eui
+       LEFT JOIN sections s ON s.organization_id=$1
+         AND s.id=CASE WHEN m.diagnostic_context_id IS NULL THEN n.section_id ELSE dc.section_id END
+       LEFT JOIN areas a ON a.organization_id=$1
+         AND a.id=CASE WHEN m.diagnostic_context_id IS NULL THEN n.area_id ELSE dc.area_id END
+       LEFT JOIN moved_nodes moved ON moved.node_id=m.dev_eui
+       WHERE m.dev_eui=ANY($5::text[]) AND m.time BETWEEN $3 AND $4
+         AND CASE WHEN m.diagnostic_context_id IS NULL THEN n.${scopeColumn} ELSE dc.${scopeColumn} END = $2
+       ORDER BY m.time ASC, section_name ASC, node_name ASC, m.dev_eui ASC
        LIMIT 100001`,
-      [organizationId, sectionIds, from, to, requestedDevEuis.length ? requestedDevEuis : null]
+      [organizationId, scopeId, from, to, eligibleNodes.map(node => node.dev_eui)]
     );
 
     if (rows.length > 100000) {
@@ -3562,6 +3665,99 @@ app.get('/exports/measurements.csv', requireAuth, async (req, res) => {
     );
     if (!exportRows.length) {
       return res.status(404).json({ error: { code: 'NO_MEASUREMENTS', message: 'No measurements were found for the selected nodes, metrics and period' } });
+    }
+    const format = req.query.format === 'xlsx' ? 'xlsx' : 'csv';
+    const tableLayout = format === 'xlsx' || req.query.layout === 'table';
+    const safeExportName = String(exportName || sectionId || areaId).toLowerCase().normalize('NFKD').replace(/[\u0300-\u036f]/g, '').replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, '') || 'measurements';
+    const filename = `neurocrop-${safeExportName}-${from.toISOString().slice(0, 10)}-to-${to.toISOString().slice(0, 10)}.${format}`;
+    const bucketMs = rawResolution ? null : stepMinutes * 60 * 1000;
+    const buckets = new Map();
+    for (const row of exportRows) {
+      const measuredAt = new Date(row.time).getTime();
+      const bucketTime = rawResolution ? measuredAt : Math.floor(measuredAt / bucketMs) * bucketMs;
+      if (!buckets.has(bucketTime)) buckets.set(bucketTime, new Map());
+      // Rows arrive chronologically; retain each node's latest reading within the bucket.
+      buckets.get(bucketTime).set(row.dev_eui, row);
+    }
+
+    if (tableLayout) {
+      const lt = req.query.language === 'lt';
+      const metricSheets = selectedMetrics.map(metric => {
+        const definition = METRIC_DEFINITIONS[metric];
+        const label = (lt ? definition?.labelLt : '') || EXPORT_METRIC_LABELS[metric] || metric;
+        const unit = EXPORT_METRIC_UNITS[metric];
+        return {
+          name: unit ? `${label} (${unit})` : label,
+          decimals: definition?.decimals ?? 3,
+          carry: true,
+          value: row => rowReportsExportMetric(row, metric) ? Number(getExportMetricValue(row, metric)) : null,
+        };
+      });
+      if (req.query.diagnostics === 'true') {
+        metricSheets.push(
+          { name: lt ? 'Siuntimo režimas' : 'Reporting mode', value: row => row.profile || null },
+          { name: lt ? 'Numatomas intervalas (s)' : 'Expected interval (s)', decimals: 0,
+            value: row => normalizeTelemetryNumber(row.raw_object?.expected_uplink_interval_s) },
+        );
+      }
+      const nodes = [...new Map((requestedNodes.length ? requestedNodes : exportRows).map(row => {
+        const key = row.dev_eui.toLowerCase();
+        return [key, { key, name: row.node_name || key }];
+      })).values()].sort((left, right) =>
+        left.name.localeCompare(right.name, lt ? 'lt' : 'en', { numeric: true }) || left.key.localeCompare(right.key)
+      );
+      const nameCounts = new Map();
+      for (const { name } of nodes) nameCounts.set(name, (nameCounts.get(name) || 0) + 1);
+      const nodeHeaders = nodes.map(({ name, key }) => nameCounts.get(name) > 1 ? `${name} (${key})` : name);
+      const nodeColumns = new Map(nodes.map(({ key }, index) => [key, index + 1]));
+      const timeColumn = { header: lt ? 'Data ir laikas (Vilnius)' : 'Date and time (Vilnius)', width: 27 };
+      const fillShortGaps = stepMinutes === 5;
+      const tableRows = function* (sheets) {
+        if (fillShortGaps) {
+          for (const { time, values } of fiveMinuteExportRows(exportRows, nodeColumns, sheets, from.getTime(), to.getTime())) {
+            const local = formatExportDateTime(time);
+            values[0] = format === 'xlsx' ? new Date(`${local.date}T${local.time}Z`) : `${local.date} ${local.time}`;
+            yield values;
+          }
+          return;
+        }
+        for (const [bucketTime, nodeRows] of buckets) {
+          const { date, time } = formatExportDateTime(bucketTime);
+          // Excel stores an unzoned serial. Encode the Vilnius wall time explicitly.
+          const row = new Array(1 + nodes.length * sheets.length);
+          row[0] = format === 'xlsx' ? new Date(`${date}T${time}Z`) : `${date} ${time}`;
+          let populated = false;
+          for (const [key, reading] of nodeRows) {
+            const column = nodeColumns.get(key.toLowerCase());
+            if (!column) continue;
+            sheets.forEach(({ value }, metricIndex) => {
+              const measured = value(reading);
+              if (measured === null || measured === undefined) return;
+              row[1 + (column - 1) * sheets.length + metricIndex] = measured;
+              populated = true;
+            });
+          }
+          if (populated) yield row;
+        }
+      };
+      if (format === 'xlsx') {
+        const { writeMeasurementWorkbook } = await import('./measurement-workbook.js');
+        const sheets = metricSheets.map(sheet => ({
+          name: sheet.name,
+          columns: [timeColumn, ...nodeHeaders.map(header => ({ header, width: Math.min(255, Math.max(20, header.length + 5)), decimals: sheet.decimals }))],
+          rows: tableRows([sheet]),
+        }));
+        const file = writeMeasurementWorkbook(sheets);
+        res.setHeader('Content-Type', 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet');
+        res.setHeader('Content-Disposition', `attachment; filename="${filename}"`);
+        return res.send(file);
+      }
+      const tableHeaders = [timeColumn.header, ...nodeHeaders.flatMap(header => metricSheets.map(sheet => `${header} · ${sheet.name}`))];
+      const tableLines = [tableHeaders.map(csvEscape).join(';')];
+      for (const row of tableRows(metricSheets)) tableLines.push(row.map(csvEscape).join(';'));
+      res.setHeader('Content-Type', 'text/csv; charset=utf-8');
+      res.setHeader('Content-Disposition', `attachment; filename="${filename}"`);
+      return res.send(`\ufeffsep=;\r\n${tableLines.join('\r\n')}\r\n`);
     }
     const reportedMetricsByNode = new Map();
     for (const row of exportRows) {
@@ -3591,16 +3787,6 @@ app.get('/exports/measurements.csv', requireAuth, async (req, res) => {
     ])];
     const lines = [headers.map(csvEscape).join(';')];
 
-    const bucketMs = rawResolution ? null : stepMinutes * 60 * 1000;
-    const buckets = new Map();
-    for (const row of exportRows) {
-      const measuredAt = new Date(row.time).getTime();
-      const bucketTime = rawResolution ? measuredAt : Math.floor(measuredAt / bucketMs) * bucketMs;
-      if (!buckets.has(bucketTime)) buckets.set(bucketTime, new Map());
-      // Rows arrive chronologically, so the final value retained in a bucket
-      // is that node's latest reading for the interval.
-      buckets.get(bucketTime).set(row.dev_eui, row);
-    }
     for (const [bucketTime, nodeRows] of [...buckets.entries()].sort((left, right) => left[0] - right[0])) {
       const { date, time } = formatExportDateTime(bucketTime);
       const values = nodeSeries.flatMap((node) => {
@@ -3615,8 +3801,6 @@ app.get('/exports/measurements.csv', requireAuth, async (req, res) => {
       lines.push([date, time, ...values].map(csvEscape).join(';'));
     }
 
-    const safeExportName = String(exportName || sectionId || areaId).toLowerCase().normalize('NFKD').replace(/[\u0300-\u036f]/g, '').replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, '') || 'measurements';
-    const filename = `neurocrop-${safeExportName}-${from.toISOString().slice(0, 10)}-to-${to.toISOString().slice(0, 10)}.csv`;
     res.setHeader('Content-Type', 'text/csv; charset=utf-8');
     res.setHeader('Content-Disposition', `attachment; filename="${filename}"`);
     // Windows Excel otherwise derives the separator from the OS locale and
