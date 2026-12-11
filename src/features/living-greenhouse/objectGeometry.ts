@@ -18,15 +18,15 @@ const tau = Math.PI * 2
  * Glazing is represented by open frames and fine reflection lines so that
  * equipment inside remains visible in the depth-based climate composite.
  */
-export function objectGeometry(object: GreenhouseObject, dimensions: GreenhouseMap['dimensions'], roomHeight: number, ceilingHeight = roomHeight, options:{bodyOnly?:boolean;ignorePlacement?:boolean}={}): Float32Array {
+export function objectGeometry(object: GreenhouseObject, dimensions: GreenhouseMap['dimensions'], roomHeightM: number, mountingCeiling = roomHeightM, options:{bodyOnly?:boolean;ignorePlacement?:boolean}={}): Float32Array {
   if (!object.visible || ['sensor-node', 'section-zone', 'technical-zone', 'text-label'].includes(object.type)) return new Float32Array()
   const { widthM: ow, lengthM: od, type } = object
-  if (![ow, od, object.xM, object.yM, object.rotationDeg, roomHeight].every(Number.isFinite) || ow <= 0 || od <= 0 || roomHeight <= 0 || !Number.isFinite(ceilingHeight) || ceilingHeight <= 0) return new Float32Array()
+  if (![ow, od, object.xM, object.yM, object.rotationDeg, roomHeightM].every(Number.isFinite) || ow <= 0 || od <= 0 || roomHeightM <= 0 || !Number.isFinite(mountingCeiling) || mountingCeiling <= 0) return new Float32Array()
   const configured=supportsEquipmentPlacement(object) && !!object.metadata.equipmentPlacement && !options.ignorePlacement
-  const mountingCeiling=ceilingHeight
-  // A saved physical size must not change when its room is resized. Build a
-  // room-independent template, then apply the recorded body height and anchor.
-  if(configured){roomHeight=Math.max(10,ow*4,od*4);ceilingHeight=roomHeight}
+  // Keep the template height separate from the ceiling used to mount the mesh.
+  // A saved physical size stays constant when the room is resized.
+  const roomHeight = configured ? Math.max(10, ow * 4, od * 4) : roomHeightM
+  const ceilingHeight = configured ? roomHeight : mountingCeiling
   const orientAlongLongSide = ['door', 'window', 'ventilation-opening', 'rack', 'growing-table', 'hydroponic-channel', 'growing-bed', 'lamp'].includes(type) && od > ow
   const w = orientAlongLongSide ? od : ow, d = orientAlongLongSide ? ow : od
   const angle = object.rotationDeg * Math.PI / 180
