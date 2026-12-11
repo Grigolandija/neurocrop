@@ -33,6 +33,20 @@ describe('saved equipment mounting and physical height',()=>{
     expect(b.bottom).toBeCloseTo(4.15,5);expect(b.top).toBeCloseTo(4.75,5)
     for(let i=0;i<before.length;i+=6){expect(after[i]).toBeCloseTo(before[i],5);expect(after[i+2]).toBeCloseTo(before[i+2],5)}
   })
+  it('uses the mounting ceiling for each mesh when room and roof heights differ', () => {
+    const { map, mount } = fixture()
+    const fan = mount({ mount: 'ceiling', heightM: .6, offsetM: .25 })
+    const heights = [[3, 5], [5, 3], [4, undefined], [3, 5]] as const
+    const meshes = heights.map(([room, ceiling]) => objectGeometry(fan, map.dimensions, room, ceiling))
+
+    meshes.forEach((mesh, index) => {
+      const [room, ceiling] = heights[index]
+      const { bottom, top } = equipmentVerticalBounds(mesh)
+      expect(top).toBeCloseTo((ceiling ?? room) - .25, 5)
+      expect(top - bottom).toBeCloseTo(.6, 5)
+    })
+    expect(meshes[0]).toEqual(meshes[3])
+  })
   it('does not shrink a saved physical model when a floor-mounted object still fits a low ceiling',()=>{
     const {map,mount}=fixture(),o=mount({mount:'floor',heightM:.4,offsetM:0})
     const low=objectGeometry(o,map.dimensions,.5,.5,{bodyOnly:true}),high=objectGeometry(o,map.dimensions,5,5,{bodyOnly:true})
