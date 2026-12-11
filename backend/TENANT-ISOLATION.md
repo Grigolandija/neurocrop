@@ -18,15 +18,26 @@ Run the local contract and unit suite:
 npm test
 ```
 
-Run the live two-tenant test against staging fixtures that each contain at least one Area and Section:
+Run the integration suite against a test API seeded with
+`node scripts/seed-ci-tenants.mjs`. Use a disposable database.
+The workflow is also configured in GitHub Actions.
 
 ```sh
-TENANT_TEST_BASE_URL=https://staging-api.neurocrop.lt \
-TENANT_A_EMAIL=tenant-a@example.com \
-TENANT_A_PASSWORD='...' \
-TENANT_B_EMAIL=tenant-b@example.com \
-TENANT_B_PASSWORD='...' \
+RUN_API_INTEGRATION=true \
+TENANT_TEST_BASE_URL=http://127.0.0.1:3100 \
+TENANT_A_EMAIL=tenant-a@ci.neurocrop.test \
+TENANT_A_PASSWORD="$TENANT_TEST_PASSWORD" \
+TENANT_B_EMAIL=tenant-b@ci.neurocrop.test \
+TENANT_B_PASSWORD="$TENANT_TEST_PASSWORD" \
+TENANT_VIEWER_EMAIL=tenant-viewer@ci.neurocrop.test \
+TENANT_VIEWER_PASSWORD="$TENANT_TEST_PASSWORD" \
+TENANT_SWITCH_EMAIL=tenant-switch@ci.neurocrop.test \
+TENANT_SWITCH_PASSWORD="$TENANT_TEST_PASSWORD" \
 npm run test:tenant
 ```
 
-The live test verifies dashboard discovery, filtered collections, readings, history, analytics, CSV export, profile mutation, Area/Section mutation, and Node sensor access across tenant boundaries.
+The suite checks reads and exports against the active farm, denial of writes
+from a viewer, denial of switching to a farm without membership, and role
+changes on switching from an owned farm to one where the account is a viewer.
+The HTTP scenarios use local session cookies. Clerk identity mapping has
+separate unit tests.

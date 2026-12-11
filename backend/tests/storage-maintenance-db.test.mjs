@@ -55,18 +55,50 @@ test('history captures real transitions, retention preserves tenant baselines an
     assert.deepEqual(retained.rows, [{ organization_id: 'maintenance-a', count: 2 }, { organization_id: 'maintenance-b', count: 1 }]);
 
     const start = new Date(Date.now() - 3600000);
-    const rows = [[0, 'normal', false, 60], [1, 'normal', false, 60], [10, 'fast', true, 60], [11, 'fast', true, 60], [12, 'normal', false, 60]];
+    await client.query(`
+      INSERT INTO areas(id,organization_id,name) VALUES('area-reassigned','maintenance-a','Reassigned');
+      INSERT INTO sections(id,organization_id,area_id,name,crop_profile)
+      VALUES('section-reassigned','maintenance-a','area-reassigned','Reassigned','default');
+    `);
+    const nodeId = '0000000000000001';
+    const rows = [
+      [0, 'normal', false, 60], [1, 'normal', false, 60], [10, 'fast', true, 600],
+      [11, 'fast', true, 60], [12, 'normal', false, 60], [20, 'fast', true, 60],
+      [40, 'eco', false, 60], [43, 'eco', false, 60], [47, 'eco', false, 'invalid'],
+      [55, 'eco', false, 60], [71, 'eco', true, 60]
+    ];
     for (const [minute, profile, failed, interval] of rows) {
-      await client.query(`INSERT INTO measurements(time,received_at,dev_eui,profile,raw_object) VALUES($1,$1,'0000000000000001',$2,$3)`,
-        [new Date(+start + minute * 60000), profile, { expected_uplink_interval_s: interval, error_flags: { last_tx_failed: failed } }]);
+      if (minute === 20 || minute === 40) {
+        const [area, section] = minute === 20
+          ? ['area-reassigned', 'section-reassigned'] : ['area-a', 'section-a'];
+        await client.query('UPDATE nodes SET area_id=$2, section_id=$3 WHERE dev_eui=$1', [nodeId, area, section]);
+      }
+      await client.query(`INSERT INTO measurements(time,received_at,dev_eui,profile,raw_object) VALUES($1,$1,$2,$3,$4)`,
+        [new Date(+start + minute * 60000), nodeId, profile, { expected_uplink_interval_s: interval, error_flags: { last_tx_failed: failed } }]);
     }
     const api = await readFile(new URL('../api.js', import.meta.url), 'utf8');
-    const sql = api.slice(api.indexOf('async function getTelemetryEvents')).split('`')[1];
-    const events = await client.query(sql, [['0000000000000001'], start, new Date(+start + 20 * 60000)]);
-    assert.deepEqual(events.rows.map(r => r.type), ['reporting_mode_changed', 'delivery_gap', 'transmission_failed', 'reporting_mode_changed']);
-    assert.equal(events.rows[1].duration_minutes, 9);
-    assert.equal(events.rows[0].from_profile, 'normal');
-    assert.equal(events.rows[0].to_profile, 'fast');
+    const scopeFilter = api.slice(api.indexOf('const HISTORY_SECTION_FILTER =')).split('`')[1];
+    const rawSql = api.slice(api.indexOf('async function getTelemetryEvents')).split('`')[1];
+    const sql = rawSql.replaceAll('${HISTORY_SECTION_FILTER}', scopeFilter);
+    async function eventsFor(section, legacyNodes) {
+      const { rows: contexts } = await client.query(
+        'SELECT id FROM diagnostic_contexts WHERE organization_id=$1 AND section_id=$2',
+        ['maintenance-a', section]
+      );
+      return (await client.query(sql, [[nodeId], start, new Date(+start + 80 * 60000),
+        contexts.map(context => context.id), legacyNodes])).rows;
+    }
+    const events = await eventsFor('section-a', [nodeId]);
+    assert.deepEqual(events.map(event => [(+event.occurred_at - +start) / 60000, event.type]), [
+      [10, 'reporting_mode_changed'], [10, 'delivery_gap'], [10, 'transmission_failed'],
+      [12, 'reporting_mode_changed'], [47, 'delivery_gap'], [71, 'delivery_gap'], [71, 'transmission_failed']
+    ]);
+    assert.deepEqual(events.filter(event => event.duration_minutes !== null).map(event => event.duration_minutes), [9, 4, 16]);
+    assert.equal(events[0].from_profile, 'normal');
+    assert.equal(events[0].to_profile, 'fast');
+    const otherEvents = await eventsFor('section-reassigned', []);
+    assert.deepEqual(otherEvents.map(event => [(+event.occurred_at - +start) / 60000, event.type]),
+      [[20, 'transmission_failed']]);
   } finally {
     await client.query('ROLLBACK').catch(() => {});
     client.release();

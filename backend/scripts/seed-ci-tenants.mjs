@@ -99,5 +99,20 @@ for (const tenant of tenants) {
   );
 }
 
+// Separate the single-farm viewer from the account whose role changes by farm.
+await query(
+  `INSERT INTO users (id, email, display_name, password_hash, is_active)
+   VALUES ('user-ci-viewer', 'tenant-viewer@ci.neurocrop.test', 'CI Viewer', $1, true),
+          ('user-ci-switch', 'tenant-switch@ci.neurocrop.test', 'CI Shared Member', $1, true)
+   ON CONFLICT (id) DO UPDATE SET password_hash=EXCLUDED.password_hash, is_active=true`,
+  [passwordHash]
+);
+await query(
+  `INSERT INTO organization_memberships (organization_id, user_id, role)
+   VALUES ('org-ci-a', 'user-ci-viewer', 'viewer'),
+          ('org-ci-a', 'user-ci-switch', 'owner'), ('org-ci-b', 'user-ci-switch', 'viewer')
+   ON CONFLICT (organization_id, user_id) DO UPDATE SET role=EXCLUDED.role`
+);
+
 console.log('CI tenant fixtures ready.');
 await closePool();
