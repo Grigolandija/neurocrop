@@ -21,6 +21,17 @@ export function cameraMatrix(eye: Vec3, target: Vec3, aspect: number) {
   }))
 }
 
+/** Orthographic floor plan. One metre has the same scale along either plan axis. */
+export function planCameraMatrix(center: Vec3, verticalSpan: number, aspect: number) {
+  const yScale = 2 / verticalSpan, xScale = yScale / aspect
+  return new Float32Array([
+    xScale, 0, 0, 0,
+    0, 0, -1 / 1000, 0,
+    0, -yScale, 0, 0,
+    -center[0] * xScale, center[2] * yScale, .5, 1,
+  ])
+}
+
 export function project(point: Vec3, m: Float32Array, width: number, height: number) {
   const v = [...point, 1]
   const p = [0, 1, 2, 3].map(row => v.reduce((s, n, k) => s + n * m[k * 4 + row], 0))

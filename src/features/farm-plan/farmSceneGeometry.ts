@@ -32,6 +32,23 @@ export function farmWalls(plan:FarmPlanDocument,maps:FarmMaps={}):Wall[]{
 
 export type FarmSceneMesh={vertices:Float32Array;ranges:Array<{start:number;end:number;areaIds:string[];subdued?:boolean; part?: 'floor' | 'equipment'}>}
 
+function addFloors(plan:FarmPlanDocument, colors:Record<string,Vec3>, data:number[], ranges:FarmSceneMesh['ranges']) {
+  for (const area of plan.areas) {
+    const start = data.length
+    const color = colors[area.id] || (area.kind === 'greenhouse' ? [.91,.935,.88] : [.95,.945,.91])
+    for (const triangle of triangulateSitePolygon(area.polygon)) {
+      for (const point of triangle) data.push(...planToScene(point.xM, point.yM, .01, plan.dimensions), ...color)
+    }
+    if (data.length > start) ranges.push({start, end:data.length, areaIds:[area.id], subdued:false, part:'floor'})
+  }
+}
+
+export function farmFloorMesh(plan:FarmPlanDocument):FarmSceneMesh {
+  const data:number[] = [], ranges:FarmSceneMesh['ranges'] = []
+  addFloors(plan, {}, data, ranges)
+  return {vertices:new Float32Array(data), ranges}
+}
+
 /** Retain ownership once, so hovering never rebuilds detailed equipment meshes. */
 export function wholeFarmSceneMesh(plan:FarmPlanDocument,maps:FarmMaps={},areaColors:Record<string,Vec3>={}):FarmSceneMesh{
   const data:number[]=[],d=plan.dimensions,openings=farmOpenings(plan,maps)
@@ -47,7 +64,7 @@ export function wholeFarmSceneMesh(plan:FarmPlanDocument,maps:FarmMaps={},areaCo
     const at=(center:Vec3,x:number,y:number)=>center.map((n,i)=>n+u[i]*x+v[i]*y) as Vec3
     for(const [x,y,nx,ny] of [[-1,-1,1,-1],[1,-1,1,1],[1,1,-1,1],[-1,1,-1,-1]])quad(at(a,x,y),at(a,nx,ny),at(b,nx,ny),at(b,x,y),color)
   }
-  for(const area of plan.areas){own([area.id],false,'floor');for(const [a,b,c] of triangulateSitePolygon(area.polygon))tri(p(a,.01),p(b,.01),p(c,.01),areaColors[area.id] || (area.kind==='greenhouse' ? [.91,.935,.88] : [.95,.945,.91]))}
+  addFloors(plan, areaColors, data, ranges)
   for(const wall of walls){own(wall.areaIds);for(const value of perimeterWallGeometry([wall],openings,d))data.push(value)}
   const outlineCorners=new Set(plan.areas.filter(area=>area.kind!=='zone').flatMap(area=>area.polygon.map(pointKey)))
   const corners=new Map<string,{point:SitePoint;height:number;areaIds:string[]}>()

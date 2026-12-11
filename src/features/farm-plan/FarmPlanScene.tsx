@@ -1,22 +1,27 @@
-import { useEffect, useMemo, useRef, useState, type PointerEvent as ReactPointerEvent } from 'react'
+import { useCallback, useEffect, useMemo, useRef, useState, type PointerEvent as ReactPointerEvent } from 'react'
 import { useInterfaceLanguage } from '../../i18n'
 import type { FloorHeatmap } from '../greenhouse-map/components/GreenhouseCanvas'
 import { pointInPolygon } from '../greenhouse-map/heatmap/rasterInterpolation'
+import { heatmapViewportKey, readHeatmapViewport, writeHeatmapViewport } from '../greenhouse-map/heatmapViewport'
 import { createLivingScene, sceneZoomLimits, type LivingScene } from '../living-greenhouse/gpuScene'
 import { planToScene, project, type Vec3 } from '../living-greenhouse/sceneMath'
 import type { FarmAreaComparison } from './farmMonitoringData'
-import { siteVolume } from '../living-greenhouse/siteDemoGeometry'
+import type { VolumeField } from '../living-greenhouse/sceneGeometry'
 import { pickSitePoint, siteDimensions, zoneBounds } from '../living-greenhouse/siteDemoModel'
 import { farmPlanScene, type FarmPlanDocument, type FarmArea } from './farmPlanData'
-import { farmSceneEmphasis,highlightFarmArea,isolateFarmArea,textureFarmFloor,textureFarmFloors,wholeFarmSceneMesh } from './farmSceneGeometry'
+import { farmFloorMesh,farmSceneEmphasis,highlightFarmArea,isolateFarmArea,textureFarmFloor,textureFarmFloors,wholeFarmSceneMesh } from './farmSceneGeometry'
 import type { FarmMaps } from './farmLayoutData'
 import { focusFarmSceneArea as focusArea,farmViewKey,rememberFarmScene,restoreFarmScene,type FarmSceneMemory } from './farmViewMemory'
 import type { FarmHeatmap } from './farmHeatmap'
-import { farmOverviewCamera } from './farmOverviewCamera'
+import { farmHeatmapCamera, farmOverviewCamera } from './farmOverviewCamera'
+import { FloorLineOverlay, type DrawFloorLines, type FloorLineRoom } from './FloorLineOverlay'
 import { FloorSensorMarkers } from './FloorSensorMarkers'
+import { lazyPlanLayer } from './lazyPlanLayer'
 import './farm-plan.css'
 const EMPTY_MAPS:FarmMaps={}
 const outlineHeightM = .07
+// The plan renders surfaces only. The shared renderer requires a bound volume texture.
+const emptyVolume: VolumeField = {width:1, height:1, layers:1, pixels:new Uint8Array(4), bounds:[1,1,1], levels:[], contours:[]}
 
 function farmPivot(plan:ReturnType<typeof farmPlanScene>, zone?:ReturnType<typeof farmPlanScene>['zones'][number] | null):Vec3 {
   const bounds=zoneBounds(zone || {polygon:plan.zones.flatMap(z=>z.polygon)})
@@ -37,6 +42,18 @@ function chooseLabelX(anchor: ScreenPoint, halfWidth: number, labelWidth: number
     .sort((a, b) => Math.abs(a - anchor.x) - Math.abs(b - anchor.x))[0]
 }
 
+function labelSpace(anchor: ScreenPoint, outline: ScreenPoint[], vertical: boolean) {
+  const x = vertical ? anchor.y : anchor.x, y = vertical ? anchor.x : anchor.y
+  let half = Infinity
+  outline.forEach((start, i) => {
+    const end = outline[(i + 1) % outline.length]
+    const ax = vertical ? start.y : start.x, ay = vertical ? start.x : start.y
+    const bx = vertical ? end.y : end.x, by = vertical ? end.x : end.y
+    if ((ay > y) !== (by > y)) half = Math.min(half, Math.abs(ax + (y-ay)*(bx-ax)/(by-ay) - x))
+  })
+  return Number.isFinite(half) ? half : 0
+}
+
 function projectFloorSensors(elements: Map<string, HTMLDivElement>, matrix: Float32Array, width: number, height: number, dimensions: { widthM: number; lengthM: number }) {
   const byArea = new Map<string, ScreenPoint[]>()
   for (const el of elements.values()) {
@@ -55,7 +72,7 @@ function projectFloorSensors(elements: Map<string, HTMLDivElement>, matrix: Floa
   return byArea
 }
 
-export default function FarmPlanScene({plan:source,areas,onAreaSelect,selectedAreaId,isolatedAreaId,floorMode=false,floorHeatmap,farmHeatmap,maps=EMPTY_MAPS,cameraMemory,comparison,monitoringActive=true}: {farmHeatmap?:FarmHeatmap|null;floorMode?:boolean;floorHeatmap?:FloorHeatmap|null;cameraMemory?:FarmSceneMemory;maps?:FarmMaps;plan:FarmPlanDocument;areas:FarmArea[];onAreaSelect?:(areaId:string)=>void;selectedAreaId?:string|null;isolatedAreaId?:string|null;comparison?:Record<string,FarmAreaComparison>;monitoringActive?:boolean}){
+export default function FarmPlanScene({plan:source,areas,onAreaSelect,selectedAreaId,isolatedAreaId,floorMode=false,floorHeatmap,farmHeatmap,maps=EMPTY_MAPS,cameraMemory,cameraScope,comparison,monitoringActive=true}: {farmHeatmap?:FarmHeatmap|null;floorMode?:boolean;floorHeatmap?:FloorHeatmap|null;cameraMemory?:FarmSceneMemory;cameraScope?:string;maps?:FarmMaps;plan:FarmPlanDocument;areas:FarmArea[];onAreaSelect?:(areaId:string)=>void;selectedAreaId?:string|null;isolatedAreaId?:string|null;comparison?:Record<string,FarmAreaComparison>;monitoringActive?:boolean}){
   // Scope only the rendered document; retain original coordinates and all persisted layouts.
   const document=useMemo(()=>isolatedAreaId ? {...source,areas:source.areas.filter(a=>a.id===isolatedAreaId)} : source,[source,isolatedAreaId])
   const plan=useMemo(()=>farmPlanScene(document),[document])
@@ -64,64 +81,106 @@ export default function FarmPlanScene({plan:source,areas,onAreaSelect,selectedAr
   const [hovered,setHovered]=useState<string|null>(null)
   const [ready,setReady]=useState(false),[failed,setFailed]=useState(false)
   const hoverAreaId=!isolatedAreaId && onAreaSelect && document.areas.some(a=>a.id===hovered) ? hovered : null
-  const farmMesh=useMemo(()=>wholeFarmSceneMesh(source,maps),[source,maps])
+  const equipmentMesh = useMemo(() => lazyPlanLayer(() => {
+    const farm = wholeFarmSceneMesh(source, maps)
+    return isolatedAreaId ? isolateFarmArea(farm, isolatedAreaId) : farm
+  }), [source, maps, isolatedAreaId])
   const mesh=useMemo(()=>{
-    if (!isolatedAreaId) {
-      if (!floorMode) return farmMesh
-      const surface = isolateFarmArea(farmMesh, null, true)
-      return farmHeatmap ? textureFarmFloors(surface, id => farmHeatmap.areas.get(id)?.region) : surface
-    }
-    const room = isolateFarmArea(farmMesh, isolatedAreaId, floorMode)
+    if (!floorMode) return equipmentMesh()
+    const room = farmFloorMesh(document)
+    if (farmHeatmap) return textureFarmFloors(room, id => farmHeatmap.areas.get(id)?.region)
     const area = document.areas[0]
-    if (!floorMode || !floorHeatmap || !area) return room
+    if (!floorHeatmap || !area) return room
     const bounds = zoneBounds(area)
     return textureFarmFloor(room, planToScene(bounds.minX,bounds.minY,0,source.dimensions),floorHeatmap.widthM,floorHeatmap.lengthM)
-  },[farmMesh,isolatedAreaId,floorMode,farmHeatmap,floorHeatmap,document.areas,source.dimensions])
+  },[equipmentMesh,floorMode,farmHeatmap,floorHeatmap,document,source.dimensions])
   const emphasis=farmSceneEmphasis(hoverAreaId,!!comparison,selectedAreaId)
-  const geometry=useMemo(()=>highlightFarmArea(mesh,farmHeatmap ? null : emphasis.areaId,!!comparison),[mesh,emphasis.areaId,comparison,farmHeatmap])
-  const climateField=useMemo(()=>siteVolume(null,'temperature',plan),[plan])
-  const field=useMemo(()=>({...climateField,floorRaster:floorMode ? farmHeatmap?.image ?? floorHeatmap?.image : undefined,surfaces:geometry.surfaces,surfaceOpacity:emphasis.opacity}),[climateField,geometry,emphasis.opacity,floorMode,floorHeatmap,farmHeatmap])
+  const highlight = floorMode ? null : emphasis.areaId, opacity = floorMode ? 1 : emphasis.opacity
+  const geometry=useMemo(()=>highlightFarmArea(mesh,highlight,!!comparison),[mesh,highlight,comparison])
+  const field=useMemo(()=>({...emptyVolume,floorRaster:floorMode ? farmHeatmap?.image ?? floorHeatmap?.image : undefined,surfaces:geometry.surfaces,surfaceOpacity:opacity}),[geometry,opacity,floorMode,floorHeatmap,farmHeatmap])
   const dimensions=useMemo(()=>siteDimensions(plan),[plan])
   const host=useRef<HTMLDivElement>(null),scene=useRef<LivingScene|null>(null)
   const [ownMemory]=useState<FarmSceneMemory>(()=>new Map()),memory=cameraMemory || ownMemory
   const cameraAreaId=isolatedAreaId || (comparison ? null : selectedAreaId)
-  const viewKey=farmViewKey(cameraAreaId)
-  const latest=useRef({plan,mesh,geometry,field,cameraAreaId,viewKey,comparing:!!comparison})
+  const viewKey=(floorMode ? 'heatmap:' : '') + farmViewKey(cameraAreaId)
+  const latest=useRef({plan,mesh,geometry,field,cameraAreaId,viewKey,floorMode,comparing:!!comparison})
   const autoFrame=useRef(true)
   const orbitPivot=useRef<Vec3|null>(null)
   const suppressLabelClick=useRef(false)
   const projection=useRef<{matrix:Float32Array;width:number;height:number}|null>(null)
   const sensorElements = useRef(new Map<string, HTMLDivElement>())
+  const redrawLines = useRef<DrawFloorLines | null>(null)
+  const registerLines = useCallback((draw: DrawFloorLines | null) => {
+    redrawLines.current = draw
+    if (draw && projection.current) draw(projection.current)
+  }, [])
+  const lineRooms = useMemo((): FloorLineRoom[] => document.areas.flatMap(area => {
+    const tile = farmHeatmap?.areas.get(area.id)
+    if (tile) return [{ area, lengthM: tile.region.lengthM, lines: tile.lines }]
+    return isolatedAreaId === area.id && floorHeatmap ? [{ area, lengthM: floorHeatmap.lengthM, lines: floorHeatmap.lines }] : []
+  }), [document.areas, farmHeatmap, floorHeatmap, isolatedAreaId])
   const polygons=useRef(new Map<string,SVGPolygonElement>()),labels=useRef(new Map<string,HTMLButtonElement>())
   const down=useRef<{x:number;y:number;id:number;moved:boolean;areaId?:string}|null>(null)
+  const fitView = useCallback(() => {
+    if (!scene.current || !host.current) return
+    const current = latest.current
+    const viewport = {width: host.current.clientWidth, height: host.current.clientHeight}
+    const view = current.floorMode ? farmHeatmapCamera(current.plan, viewport)
+      : current.comparing ? farmOverviewCamera(current.plan, viewport, current.mesh.vertices) : null
+    if (view) scene.current.restoreCamera(view)
+    else focusArea(scene.current, current.plan, current.cameraAreaId)
+  }, [])
+  const saveView = useCallback(() => {
+    if (!scene.current) return
+    const current = latest.current
+    rememberFarmScene(memory, current.viewKey, scene.current, siteDimensions(current.plan))
+    if (current.floorMode && cameraScope) {
+      const {zoom, mapOffset} = scene.current.getCamera()
+      if (mapOffset) writeHeatmapViewport(heatmapViewportKey(cameraScope, current.viewKey), {zoom, mapOffset})
+    }
+  }, [memory, cameraScope])
+  const restoreView = useCallback(() => {
+    if (!scene.current) return
+    const current = latest.current
+    autoFrame.current = !restoreFarmScene(memory, current.viewKey, scene.current, siteDimensions(current.plan))
+    if (!autoFrame.current) return
+    fitView()
+    if (current.floorMode && cameraScope) {
+      const saved = readHeatmapViewport(heatmapViewportKey(cameraScope, current.viewKey))
+      if (saved) {
+        scene.current.restoreCamera({...scene.current.getCamera(), ...saved})
+        autoFrame.current = false
+      }
+    }
+  }, [memory, cameraScope, fitView])
   useEffect(()=>{
     const previous=siteDimensions(latest.current.plan),changedView=latest.current.viewKey!==viewKey
-    if(changedView && scene.current)rememberFarmScene(memory,latest.current.viewKey,scene.current,previous)
+    if(changedView)saveView()
     // Growing storage bounds changes the scene origin; keep the camera attached to the same space.
     if(previous.widthM!==dimensions.widthM || previous.lengthM!==dimensions.lengthM)scene.current?.shiftOrigin([(previous.widthM-dimensions.widthM)/2,0,(dimensions.lengthM-previous.lengthM)/2])
-    latest.current={plan,mesh,geometry,field,cameraAreaId,viewKey,comparing:!!comparison}
+    latest.current={plan,mesh,geometry,field,cameraAreaId,viewKey,floorMode,comparing:!!comparison}
     scene.current?.update(geometry.vertices,Math.max(dimensions.widthM,dimensions.lengthM),field)
     scene.current?.setPresentation('points')
     if(scene.current && changedView){
-      if(!restoreFarmScene(memory,viewKey,scene.current,dimensions))focusArea(scene.current,plan,cameraAreaId)
-      const room=plan.zones.find(zone=>zone.id===cameraAreaId)
+      restoreView()
+      const room=!comparison && plan.zones.find(zone=>zone.id===cameraAreaId)
       if(room)scene.current.centerOn(farmPivot(plan,room))
     }
-  },[plan,mesh,geometry,field,dimensions,cameraAreaId,viewKey,memory,comparison])
+  },[plan,mesh,geometry,field,dimensions,cameraAreaId,viewKey,floorMode,saveView,restoreView,comparison])
   useEffect(()=>{
     if(!host.current)return
     let cancelled=false
     const element=host.current
     const frame=()=>{
       if(!autoFrame.current || !latest.current.comparing || !scene.current)return
-      const view=farmOverviewCamera(latest.current.plan,{width:element.clientWidth,height:element.clientHeight},latest.current.mesh.vertices)
-      if(view)scene.current.restoreCamera(view)
+      fitView()
     }
     const observer=new ResizeObserver(frame)
     observer.observe(element)
     createLivingScene(host.current,(matrix,width,height,zoom)=>{
       setZoomPercent(Math.round(100 / zoom))
       projection.current={matrix,width,height}
+      redrawLines.current?.(projection.current)
       const current=latest.current.plan,d=siteDimensions(current)
       const sensorPositions = projectFloorSensors(sensorElements.current, matrix, width, height, d)
       for(const zone of current.zones){
@@ -131,17 +190,17 @@ export default function FarmPlanScene({plan:source,areas,onAreaSelect,selectedAr
         if(button){
           if (button.hasAttribute('data-heatmap-area')) {
             const anchor = project(planToScene(zone.label.xM, zone.label.yM, outlineHeightM, d), matrix, width, height)
-            // Fit the label inside the local cross-section, including narrow or concave rooms.
-            let halfWidth = Infinity
-            outline.forEach((start, index) => {
-              const end = outline[(index + 1) % outline.length]
-              if ((start.y > anchor.y) === (end.y > anchor.y)) return
-              const edgeX = start.x + (anchor.y - start.y) * (end.x - start.x) / (end.y - start.y)
-              halfWidth = Math.min(halfWidth, Math.abs(edgeX - anchor.x))
-            })
-            button.style.maxWidth = Math.min(160, Math.max(12, 2 * halfWidth - 4)) + 'px'
-            const x = chooseLabelX(anchor, halfWidth - 2, button.offsetWidth, button.offsetHeight, sensorPositions.get(zone.id) || []) ?? anchor.x
-            button.style.transform = `translate(${x}px,${anchor.y}px) translate(-50%,-50%)`
+            const halfWidth = labelSpace(anchor, outline, false)
+            const halfHeight = labelSpace(anchor, outline, true)
+            const vertical = halfWidth < 45 && halfHeight > halfWidth * 1.6
+            const half = vertical ? halfHeight : halfWidth
+            button.dataset.compact = String(vertical || half < 55 || halfHeight < 18)
+            button.style.maxWidth = Math.max(12, Math.min(200, 2 * half - 6)) + 'px'
+            const sensors = sensorPositions.get(zone.id) || []
+            const axis = vertical ? {x:anchor.y, y:anchor.x} : anchor
+            const along = chooseLabelX(axis, half - 3, button.offsetWidth, button.offsetHeight,
+              vertical ? sensors.map(p => ({x:p.y, y:p.x})) : sensors) ?? axis.x
+            button.style.transform = `translate(${vertical ? anchor.x : along}px,${vertical ? along : anchor.y}px) translate(-50%,-50%) rotate(${vertical ? -90 : 0}deg)`
             button.style.visibility = anchor.visible ? 'visible' : 'hidden'
             continue
           }
@@ -158,22 +217,21 @@ export default function FarmPlanScene({plan:source,areas,onAreaSelect,selectedAr
         }
       }
     },()=>{if(!cancelled)setFailed(true)},{
-      animateIntro:false,elevation:.85,zoom:1.05,
+      surfacesOnly:true,animateIntro:false,elevation:.85,zoom:1.05,
       orbitPivot: ()=>orbitPivot.current,
-      mapZoom: { wholeFarmMesh: () => latest.current.cameraAreaId ? undefined : latest.current.mesh.vertices },
+      mapZoom: { fixedPlan: () => latest.current.floorMode, wholeFarmMesh: () => latest.current.cameraAreaId ? undefined : latest.current.mesh.vertices },
     }).then(renderer=>{
       if(cancelled){renderer.dispose();return}
       scene.current=renderer
       const current=latest.current,d=siteDimensions(current.plan)
       renderer.update(current.geometry.vertices,Math.max(d.widthM,d.lengthM),current.field)
       renderer.setPresentation('points')
-      if(restoreFarmScene(memory,current.viewKey,renderer,d))autoFrame.current=false
-      else if(current.comparing)frame()
-      else focusArea(renderer,current.plan,current.cameraAreaId)
+      restoreView()
       setReady(true)
     }).catch(()=>{if(!cancelled)setFailed(true)})
-    return ()=>{cancelled=true;observer.disconnect();if(scene.current){rememberFarmScene(memory,latest.current.viewKey,scene.current,siteDimensions(latest.current.plan));scene.current.dispose();scene.current=null}}
-  },[memory])
+    window.addEventListener('pagehide',saveView)
+    return ()=>{cancelled=true;window.removeEventListener('pagehide',saveView);observer.disconnect();if(scene.current){saveView();scene.current.dispose();scene.current=null}}
+  },[fitView,saveView,restoreView])
   const hit=(event:ReactPointerEvent<HTMLDivElement>)=>{
     if(!projection.current || !host.current)return null
     const rect=host.current.getBoundingClientRect(),view=projection.current
@@ -193,12 +251,12 @@ export default function FarmPlanScene({plan:source,areas,onAreaSelect,selectedAr
     orbitPivot.current=null
     if(!plan.zones.length)return
     autoFrame.current=false
-    orbitPivot.current=farmPivot(plan,zone)
+    if(!floorMode)orbitPivot.current=farmPivot(plan,zone)
   }
   const hover=(id:string|null)=>{if(!down.current)setHovered(id)}
   return <div className="nc-farm-scene-shell" data-overview-heatmap-settled={monitoringActive && comparison && (ready || failed) && Object.values(comparison).every(summary=>summary.state!=='loading') ? 'true' : undefined}>
-    <div className="nc-farm-scene" ref={host} role="group" aria-label={floorMode && !isolatedAreaId ? (lt ? 'Viso ūkio šilumos žemėlapis' : 'Whole farm heatmap') : floorMode ? lt ? 'Zonos šilumos žemėlapis' : 'Area heatmap' : isolatedAreaId ? lt ? 'Pasirinktos Area 3D vaizdas.' : 'Selected Area 3D view.' : lt ? 'Bendras 3D ūkio planas. Pasirinkite Area.' : 'Farm 3D plan. Select an Area.'} data-hovered={!!hoverAreaId} data-comparing={!!comparison} data-selected-area={!!comparison && !!selectedAreaId} data-isolated-area={isolatedAreaId || undefined} data-room-layer={isolatedAreaId || farmHeatmap ? floorMode ? 'heatmap' : 'equipment' : undefined} data-floor-ready={floorMode && (floorHeatmap?.hasHeatmap || (farmHeatmap && [...farmHeatmap.areas.values()].some(tile => tile.hasHeatmap))) || undefined}
-      onWheelCapture={event=>{if(event.altKey)autoFrame.current=false}}
+    <div className="nc-farm-scene" ref={host} role="group" aria-label={floorMode && !isolatedAreaId ? (lt ? 'Viso ūkio šilumos žemėlapis' : 'Whole farm heatmap') : floorMode ? lt ? 'Zonos šilumos žemėlapis' : 'Area heatmap' : isolatedAreaId ? lt ? 'Pasirinktos Area 3D vaizdas.' : 'Selected Area 3D view.' : lt ? 'Bendras 3D ūkio planas. Pasirinkite zoną.' : 'Farm 3D plan. Select an Area.'} data-hovered={!!hoverAreaId} data-comparing={!!comparison} data-selected-area={!!comparison && !!selectedAreaId} data-isolated-area={isolatedAreaId || undefined} data-room-layer={isolatedAreaId || farmHeatmap ? floorMode ? 'heatmap' : 'equipment' : undefined} data-floor-ready={floorMode && (floorHeatmap?.hasHeatmap || (farmHeatmap && [...farmHeatmap.areas.values()].some(tile => tile.hasHeatmap))) || undefined}
+      onWheelCapture={event=>{if(floorMode || event.altKey)autoFrame.current=false}}
       onPointerDownCapture={pointerDown}
       onPointerMove={event=>{const start=down.current;if(start && (start.id!==event.pointerId || Math.hypot(event.clientX-start.x,event.clientY-start.y)>6)){start.moved=true;autoFrame.current=false}if(event.buttons || interactive(event))return;setHovered(hit(event)?.id || null)}}
       onPointerLeave={()=>hover(null)} onPointerCancel={()=>{down.current=null;setHovered(null)}} onLostPointerCapture={event=>{if(down.current?.id===event.pointerId){down.current=null;setHovered(null)}}}
@@ -211,6 +269,7 @@ export default function FarmPlanScene({plan:source,areas,onAreaSelect,selectedAr
         if(dragged){setHovered(hit(event)?.id || null);return}
         if(!interactive(event))select(start.areaId)
       }}>
+      {floorMode && lineRooms.length>0 && <FloorLineOverlay rooms={lineRooms} dimensions={source.dimensions} onReady={registerLines} />}
       <svg className="nc-farm-zone-outlines" aria-hidden="true">{plan.zones.map(zone=><polygon key={zone.id} data-map-area={farmHeatmap ? zone.areaId : undefined} data-thermal={farmHeatmap?.areas.get(zone.areaId || '')?.hasHeatmap} data-active={floorMode ? zone.id===hoverAreaId : zone.id===emphasis.areaId} ref={el=>{if(el)polygons.current.set(zone.id,el);else polygons.current.delete(zone.id)}} />)}</svg>
       {floorMode && floorHeatmap && document.areas[0] && <FloorSensorMarkers areaId={document.areas[0].id} floor={floorHeatmap} origin={zoneBounds(document.areas[0])} elements={sensorElements} />}
       {farmHeatmap && document.areas.map(area => {
@@ -220,7 +279,7 @@ export default function FarmPlanScene({plan:source,areas,onAreaSelect,selectedAr
       {!isolatedAreaId && plan.zones.map(zone=>{
         const area=areas.find(a=>a.id===zone.areaId),name=area?.name || zone.name
         const tile = farmHeatmap?.areas.get(zone.id)
-        return <button type="button" key={zone.id} className="nc-farm-zone-label" data-orbit-area={zone.id} data-heatmap-area={tile ? zone.id : undefined} title={tile ? name + ' · ' + tile.caption : area ? name : `${name} · ${lt ? 'Neišsaugota' : 'Unsaved'}`} ref={el=>{if(el)labels.current.set(zone.id,el);else labels.current.delete(zone.id)}} disabled={!area || !onAreaSelect} data-hovered={zone.id===hoverAreaId} data-muted={!comparison && !!hoverAreaId && zone.id!==hoverAreaId} data-selected={zone.id===selectedAreaId} aria-pressed={selectedAreaId===undefined ? undefined : zone.id===selectedAreaId} onPointerEnter={()=>hover(zone.id)} onPointerLeave={()=>hover(null)} onFocus={()=>hover(zone.id)} onBlur={()=>hover(null)} onClick={event=>{if(!event.detail || !suppressLabelClick.current)select(area?.id)}}><span>{name}</span>{tile && <small>{tile.caption}</small>}</button>
+        return <button type="button" key={zone.id} className="nc-farm-zone-label" data-orbit-area={zone.id} data-heatmap-area={tile ? zone.id : undefined} aria-label={tile ? name + ' · ' + tile.caption : undefined} title={tile ? name + ' · ' + tile.caption : area ? name : `${name} · ${lt ? 'Neišsaugota' : 'Unsaved'}`} ref={el=>{if(el)labels.current.set(zone.id,el);else labels.current.delete(zone.id)}} disabled={!area || !onAreaSelect} data-hovered={zone.id===hoverAreaId} data-muted={!comparison && !!hoverAreaId && zone.id!==hoverAreaId} data-selected={zone.id===selectedAreaId} aria-pressed={selectedAreaId===undefined ? undefined : zone.id===selectedAreaId} onPointerEnter={()=>hover(zone.id)} onPointerLeave={()=>hover(null)} onFocus={()=>hover(zone.id)} onBlur={()=>hover(null)} onClick={event=>{if(!event.detail || !suppressLabelClick.current)select(area?.id)}}><span>{name}</span>{tile && <small>{tile.caption}</small>}</button>
       })}
       <div className="nc-farm-camera" role="group" aria-label={lt ? 'Žemėlapio valdymas' : 'Map controls'} onPointerEnter={() => hover(null)}>
         <button type="button" aria-label={lt ? 'Priartinti' : 'Zoom in'} title={lt ? 'Priartinti' : 'Zoom in'}
@@ -243,11 +302,7 @@ export default function FarmPlanScene({plan:source,areas,onAreaSelect,selectedAr
             if (!scene.current) return
             scene.current.reset()
             autoFrame.current = true
-            const current = latest.current
-            const view = current.comparing && host.current
-              ? farmOverviewCamera(current.plan, { width: host.current.clientWidth, height: host.current.clientHeight }, current.mesh.vertices) : null
-            if (view) scene.current.restoreCamera(view)
-            else focusArea(scene.current, current.plan)
+            fitView()
           }}><i className="fa-solid fa-expand" aria-hidden="true" /></button>
       </div>
       {!plan.buildings.length && ready && <p className="nc-farm-scene-empty">{lt ? 'Pridėkite pirmą Area plano redaktoriuje.' : 'Add the first Area in the plan editor.'}</p>}

@@ -99,24 +99,27 @@
 /* The farm stays free of labels until a room is hovered or reached by keyboard. */
 .nc-farm-scene[data-comparing="true"] .nc-farm-zone-label { opacity: 0; pointer-events: none; }
 .nc-farm-scene[data-comparing="true"] .nc-farm-zone-label:is([data-hovered="true"],:focus-visible) { opacity: 1; pointer-events: auto; }
+.nc-floor-lines { position: absolute; inset: 0; width: 100%; height: 100%; z-index: 1; pointer-events: none; }
+.nc-floor-lines g[clip-path] path { vector-effect: non-scaling-stroke; }
+.nc-floor-contour { stroke: #244f437a; stroke-width: 1px; }
+.nc-floor-uncertain { stroke: #244f434d; stroke-dasharray: 3 3; }
+.nc-footprint-line { stroke: #243f387d; stroke-width: 1px; stroke-dasharray: 4 3; }
 .nc-farm-scene[data-comparing="true"] .nc-farm-zone-label[data-heatmap-area] {
-  z-index: 1;
-  display: grid;
-  gap: 1px;
-  opacity: 1;
-  pointer-events: auto;
-  border-color: var(--color-border);
-  background: #fffffff0 !important;
-  text-shadow: none;
-  text-align: center;
-  overflow: hidden;
+  z-index: 1; display: flex; flex-direction: column; gap: 1px;
+  opacity: 1; pointer-events: auto; overflow: hidden;
+  border: 0; padding: 2px 3px; border-radius: 0; box-shadow: none;
+  background: transparent !important; color: #172f29 !important;
+  font-size: max(12px, var(--type-caption)); font-weight: var(--weight-semibold); text-align: center;
+  text-shadow: 0 1px 2px #ffffffe8;
+  -webkit-text-stroke: 2.5px #ffffffe0; paint-order: stroke fill;
 }
+.nc-farm-zone-label[data-heatmap-area] > span,
 .nc-farm-zone-label[data-heatmap-area] small {
-  color: var(--color-text-secondary);
-  font: inherit;
-  font-weight: normal;
-  white-space: normal;
+  display: block; max-width: 100%; white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
 }
+.nc-farm-zone-label[data-heatmap-area] small { font-size: .9em; font-weight: var(--weight-medium); }
+.nc-farm-zone-label[data-heatmap-area][data-compact="true"] small { display: none; }
+.nc-farm-zone-label[data-heatmap-area]:focus-visible { outline: 2px solid #214f40; outline-offset: 2px; }
 
 .nc-floor-sensor {
   position: absolute;

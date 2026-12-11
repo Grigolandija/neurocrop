@@ -13,6 +13,8 @@ import {
   type AreaMapHistory,
 } from '../greenhouse-map/services/areaMapRepository'
 import { historyFrameEndIso, latestCompletedHistoryFrameIndex } from '../greenhouse-map/services/historyFrameSelection'
+import { savedAreaPositions } from '../greenhouse-map/savedAreaPositions'
+import { heatmapViewportKey } from '../greenhouse-map/heatmapViewport'
 import { prepareReadOnlyClimateMap } from './prepareReadOnlyClimateMap'
 import '../../styles/climate-map.css'
 
@@ -30,11 +32,12 @@ type Props = {
   areaNavigation?: ReactNode
   onFloorHeatmap?: FloorHeatmapListener
   only2D?: boolean
+  cameraScope?: string
   metric?: MetricKey
   onMetricChange?: (metric: MetricKey) => void
 }
 
-export default function ReadingsClimateMap({ areaId, refreshToken, presentation = 'readings', areaNavigation, only2D = false, metric: controlledMetric, onMetricChange, onFloorHeatmap }: Props) {
+export default function ReadingsClimateMap({ areaId, refreshToken, presentation = 'readings', areaNavigation, only2D = false, metric: controlledMetric, onMetricChange, onFloorHeatmap, cameraScope }: Props) {
   const navigate = useNavigate()
   const { language } = useInterfaceLanguage()
   const lithuanian = language === 'lt'
@@ -100,28 +103,24 @@ export default function ReadingsClimateMap({ areaId, refreshToken, presentation 
       }
       setError('')
     })
-    Promise.allSettled([
-      areaMapRepository.load(areaId),
-      areaMapRepository.loadHistory(areaId),
-    ])
-      .then(([contextResult, historyResult]) => {
+    areaMapRepository.loadHistory(areaId).then(next => {
+      if (cancelled) return
+      setHistory(next)
+      setHistoryIndex(latestCompletedHistoryFrameIndex(next))
+      setHistoryError(next.frames.some(frame => frame.nodes.length) ? '' : 'No historical climate measurements are available in the last 24 hours.')
+    }).catch(reason => {
+      if (cancelled) return
+      setHistory(null)
+      setTimeMode('live')
+      setHistoryError(reason instanceof Error ? reason.message : 'Historical climate data could not be loaded.')
+    })
+    areaMapRepository.load(areaId)
+      .then(next => {
         if (cancelled) return
-        if (contextResult.status === 'rejected') throw contextResult.reason
-        const next = contextResult.value
         if (!hasCurrentArea) {
           const savedMetric = next.map?.heatmapSettings.metric
           setOwnMetric(savedMetric && Object.hasOwn(METRICS, savedMetric) ? savedMetric : 'air-temperature')
           setTimeMode('live')
-        }
-        if (historyResult.status === 'fulfilled') {
-          setHistory(historyResult.value)
-          setHistoryIndex(latestCompletedHistoryFrameIndex(historyResult.value))
-          setHistoryError(historyResult.value.frames.some((frame) => frame.nodes.length)
-            ? ''
-            : 'No historical climate measurements are available in the last 24 hours.')
-        } else {
-          setHistory(null)
-          setHistoryError(historyResult.reason instanceof Error ? historyResult.reason.message : 'Historical climate data could not be loaded.')
         }
         contextRef.current = next
         setObservedNow(Date.now())
@@ -253,6 +252,8 @@ export default function ReadingsClimateMap({ areaId, refreshToken, presentation 
   }
 
   const map = useMemo(() => displayedContext ? prepareReadOnlyClimateMap(displayedContext, selectedMetric) : null, [displayedContext, selectedMetric])
+  const unplaced = useMemo(() => timeMode === 'live' && context && map
+    ? savedAreaPositions(map, context.nodes, context.area.id).unplacedNodes : [], [timeMode, context, map])
   const validSensorObjects = map?.objects.filter((object) => {
     const sensor = object.metadata.sensor
     if (!sensor || sensor.status === 'offline' || sensor.status === 'stale') return false
@@ -370,11 +371,16 @@ export default function ReadingsClimateMap({ areaId, refreshToken, presentation 
       : timeMode === 'history' && historyError
         ? <div className="nc-climate-history-warning"><i className="fa-solid fa-triangle-exclamation" /> {lithuanian ? 'Istorinis klimato žemėlapis nepasiekiamas:' :tx("Historical climate map unavailable:")} {historyError}</div>
         : null}
+    {unplaced.length > 0 && <div className="nc-map-unplaced" role="status">
+      <span>{lithuanian ? 'Plane nepažymėti jutikliai' : 'Missing positions'} · {unplaced.map(node=>node.displayName || node.nodeId || node.devEui).join(', ')}</span>
+      {context.permissions.canEdit && <button type="button" onClick={()=>navigate('/farm-plan?area='+encodeURIComponent(context.area.id)+'&nodes=1')}>{lithuanian ? 'Pažymėti plane' : 'Place on plan'}</button>}
+    </div>}
     {mapView === '3d' ? <Suspense fallback={<div className="nc-climate-map-state" aria-busy="true"><i className="fa-solid fa-spinner fa-spin" /><strong>{lithuanian ? 'Atveriamas erdvinis žemėlapis…' : 'Opening spatial map…'}</strong></div>}>
       <SpatialClimateMap key={context.area.id} context={context} history={history} index={timeMode === 'history' ? historyIndex : null} historyTime={historyFrame?.observedAt} metric={selectedMetric} colorMode={colorMode} soilEcDepthCm={selectedSoilEcDepthCm} at={historyFrameEnd ? Date.parse(historyFrameEnd) : observedNow} onReady={handleCanvasRenderReady} onFallback={() => setMapView('2d')} />
     </Suspense> : <div className={onFloorHeatmap ? "nfm-floor-raster-status" : "nc-climate-map-canvas"}>
       <GreenhouseCanvas
         map={map}
+        viewportKey={cameraScope && heatmapViewportKey(cameraScope, 'standalone:' + context.area.id)}
         onFloorHeatmap={onFloorHeatmap}
         mode="environment"
         readOnly

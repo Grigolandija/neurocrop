@@ -12,7 +12,7 @@ const frequentTypes = new Set<ObjectType>(['growing-table', 'rack', 'lamp', 'fan
 const categories = ['common', 'all', 'cultivation', 'irrigation', 'climate', 'structure', 'other'] as const
 type Category = typeof categories[number]
 
-export default function ObjectLibraryPanel({ language = 'en', allowDraftNode = false, compact = false, onAdd }: { language?: 'en' | 'lt'; allowDraftNode?: boolean; compact?: boolean; onAdd: (type: ObjectType) => void }) {
+export default function ObjectLibraryPanel({ language = 'en', allowDraftNode = false, compact = false, onDragType, onAdd }: { language?: 'en' | 'lt'; allowDraftNode?: boolean; compact?: boolean; onDragType?: (type:ObjectType|null)=>void; onAdd: (type: ObjectType) => void }) {
   const [query, setQuery] = useState('')
   const [category, setCategory] = useState<Category>('common')
   const lt = language === 'lt'
@@ -38,7 +38,8 @@ export default function ObjectLibraryPanel({ language = 'en', allowDraftNode = f
     key={entry.type}
     type="button"
     draggable
-    onDragStart={(event) => { event.dataTransfer.setData('application/x-neurocrop-object', entry.type); event.dataTransfer.effectAllowed = 'copy' }}
+    onDragEnd={()=>onDragType?.(null)}
+    onDragStart={(event) => { onDragType?.(entry.type); event.dataTransfer.setData('application/x-neurocrop-object', entry.type); event.dataTransfer.effectAllowed = 'copy' }}
     onClick={() => onAdd(entry.type)}
     title={`${lt ? ltObjectLabels[entry.type] || entry.label : entry.label} · ${lt ? 'Spustelėkite arba nutempkite į planą' : 'Click to add, or drag onto the plan'}`}
   ><i className={`fa-solid ${entry.icon}`} aria-hidden="true" /><span>{language === 'lt' ? ltObjectLabels[entry.type] || entry.label : entry.label}</span><b aria-hidden="true">+</b></button>

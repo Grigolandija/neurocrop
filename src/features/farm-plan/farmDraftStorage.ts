@@ -9,6 +9,10 @@ const key=(scope:string)=>`neurocrop-farm-draft:${scope}`
 export function readFarmDraft(storage:Storage,scope:string):FarmDraft|null{
   const draft=JSON.parse(storage.getItem(key(scope)) || 'null')
   if(!draft)return null
+  return parseFarmDraft(draft)
+}
+
+export function parseFarmDraft(draft:FarmDraft):FarmDraft{
   if(!Number.isInteger(draft.revision) || draft.revision<0 || !draft.plan)throw new Error('Invalid farm draft')
   const plan=editableFarmPlan(draft.plan),ids=new Set(plan.areas.map(a=>a.id))
   const layouts:FarmMaps={},layoutBases:LayoutBases={}
@@ -22,7 +26,7 @@ export function readFarmDraft(storage:Storage,scope:string):FarmDraft|null{
     if(!base || !Number.isInteger(base.revision) || base.revision<0 || typeof base.signature!=='string')throw new Error('Invalid farm layout base')
     layoutBases[id]=base
   }
-  return {revision:draft.revision,plan,layouts,layoutBases,selectedAreaId:ids.has(draft.selectedAreaId) ? draft.selectedAreaId : null,...(draft.replaceDrawing===true ? {replaceDrawing:true} : {})}
+  return {revision:draft.revision,plan,layouts,layoutBases,selectedAreaId:draft.selectedAreaId && ids.has(draft.selectedAreaId) ? draft.selectedAreaId : null,...(draft.replaceDrawing===true ? {replaceDrawing:true} : {})}
 }
 
 /** A failed local write must never erase the last recoverable draft. */

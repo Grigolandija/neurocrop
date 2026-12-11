@@ -1017,11 +1017,11 @@ export default function OverviewWorkspace() {
         <span>{actionRows.length} {tx("actions ·")} {watchRows.length} {tx("watch conditions")}</span>
         <button type="button" onClick={() => navigate('/diagnostics')}>{isLt ? 'Diagnostika ir ataskaitos' : 'Diagnostics & reports'}</button>
         <button type="button" onClick={openAreaEvidence}>{tx("Open Area analysis")} <i className="fa-solid fa-arrow-right" /></button>
-      </div>} enabled={neurocropApi.isConnected()} areaId={model.areaId} areaOptions={areaOptions} refreshToken={refreshKey} onAreaSelect={changeArea} metric={mapMetric} onMetricChange={setMapMetric} signalReady={!!activeAreaOption?.mapEnabled} renderMap={(navigation, only2D, onFloorHeatmap) => activeAreaOption?.mapEnabled ? <ReadingsClimateMap
+      </div>} enabled={neurocropApi.isConnected()} areaId={model.areaId} areaOptions={areaOptions} refreshToken={refreshKey} onAreaSelect={changeArea} metric={mapMetric} onMetricChange={setMapMetric} signalReady={!!activeAreaOption?.mapEnabled} renderMap={(navigation, only2D, onFloorHeatmap, cameraScope) => activeAreaOption?.mapEnabled ? <ReadingsClimateMap
             areaId={model.areaId}
             refreshToken={refreshKey}
             presentation="overview"
-            onFloorHeatmap={onFloorHeatmap}
+            cameraScope={cameraScope} onFloorHeatmap={onFloorHeatmap}
             only2D={only2D}
             metric={mapMetric}
             onMetricChange={setMapMetric}

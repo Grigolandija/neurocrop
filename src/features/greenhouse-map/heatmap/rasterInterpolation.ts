@@ -152,21 +152,32 @@ export function interpolateRasterCell(
   yM: number,
   options: RasterInterpolationOptions,
 ): RasterCellResult {
+  return interpolatePreparedCell(prepareSensors(points, options), xM, yM, options)
+}
+
+function prepareSensors(points: MeasurementPoint[], options: RasterInterpolationOptions) {
+  return points.flatMap((point, pointIndex) =>
+    Number.isFinite(point.value) && isFresh(point, options) && pointInPolygon(point, options.boundary)
+      ? [{point, pointIndex, zoneId: point.zoneId ?? zoneAt(point, options.zones)}] : [])
+}
+
+function interpolatePreparedCell(
+  sensors: ReturnType<typeof prepareSensors>, xM: number, yM: number, options: RasterInterpolationOptions,
+): RasterCellResult {
   const cell = { xM, yM }
   if (!pointInPolygon(cell, options.boundary)) {
     return { value: null, confidence: 0, usedSensorCount: 0, nearestSensorIndex: -1, nearestDistanceM: Number.POSITIVE_INFINITY }
   }
   const cellZoneId = zoneAt(cell, options.zones)
-  const candidates = points.flatMap((point, pointIndex) => {
-    if (!Number.isFinite(point.value) || !isFresh(point, options)) return []
-    if (!pointInPolygon(point, options.boundary)) return []
-    const pointZoneId = point.zoneId ?? zoneAt(point, options.zones)
-    if (options.zones.length && pointZoneId !== cellZoneId) return []
+  const candidates: Array<{point: MeasurementPoint; pointIndex:number; distanceM:number}> = []
+  for (const {point, pointIndex, zoneId} of sensors) {
+    if (options.zones.length && zoneId !== cellZoneId) continue
     const distanceM = Math.hypot(point.xM - xM, point.yM - yM)
-    if (distanceM > options.maxInfluenceDistanceM) return []
-    if (options.barriers.some((barrier) => segmentCrossesPolygon(cell, point, barrier.polygon))) return []
-    return [{ point, pointIndex, distanceM }]
-  }).sort((left, right) => left.distanceM - right.distanceM)
+    if (distanceM > options.maxInfluenceDistanceM) continue
+    if (options.barriers.some((barrier) => segmentCrossesPolygon(cell, point, barrier.polygon))) continue
+    candidates.push({point, pointIndex, distanceM})
+  }
+  candidates.sort((left, right) => left.distanceM - right.distanceM)
 
   const nearest = candidates[0]
   const exactDistanceM = options.exactMatchDistanceM ?? Math.min(0.1, options.cellSizeM * 0.35)
@@ -259,13 +270,15 @@ export function buildRasterGrid(points: MeasurementPoint[], options: RasterInter
   const nearestDistancesM = new Float32Array(size)
   nearestDistancesM.fill(Number.POSITIVE_INFINITY)
   let dataCellCount = 0
+  const cellOptions = {...options, cellSizeM: dimensions.cellWidthM}
+  const sensors = prepareSensors(points, cellOptions)
 
   for (let row = 0; row < dimensions.height; row += 1) {
     for (let column = 0; column < dimensions.width; column += 1) {
       const index = row * dimensions.width + column
       const xM = (column + 0.5) * dimensions.cellWidthM
       const yM = options.lengthM - (row + 0.5) * dimensions.cellHeightM
-      const result = interpolateRasterCell(points, xM, yM, { ...options, cellSizeM: dimensions.cellWidthM })
+      const result = interpolatePreparedCell(sensors, xM, yM, cellOptions)
       confidence[index] = result.confidence
       usedSensorCounts[index] = result.usedSensorCount
       nearestSensorIndices[index] = result.nearestSensorIndex

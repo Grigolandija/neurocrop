@@ -1,5 +1,5 @@
 /// <reference types="@webgpu/types" />
-import { cameraMatrix, inverseMatrix, project, type Vec3 } from './sceneMath'
+import { cameraMatrix, inverseMatrix, planCameraMatrix, project, type Vec3 } from './sceneMath'
 import { centerMeshProjection, transformMapProjection } from './sceneFraming'
 import { sortWallSurfaces,WALL_OPACITY } from './wallSurfaces'
 import type { VolumeField } from './sceneGeometry'
@@ -18,7 +18,7 @@ type Backend = {
 // Match the light NeuroCrop workspace in both graphics backends.
 const clear = { r: .965, g: .973, b: .953, a: 1 }
 
-async function webgpu(onLost: () => void): Promise<Backend> {
+async function webgpu(onLost: () => void, surfacesOnly = false): Promise<Backend> {
   const adapter = await navigator.gpu?.requestAdapter({ powerPreference: 'low-power' })
   if (!adapter) throw new Error('WebGPU unavailable')
   // Software Vulkan executes the volume shader on the CPU. A full HiDPI
@@ -57,9 +57,9 @@ async function webgpu(onLost: () => void): Promise<Backend> {
     const meshLayout=device.createPipelineLayout({bindGroupLayouts:[matrixLayout]})
     const pipeline = await device.createRenderPipelineAsync({ layout: meshLayout, vertex: { module: shader, entryPoint: 'vertexMain', buffers: [{ arrayStride: 24, attributes: [{ shaderLocation: 0, offset: 0, format: 'float32x3' }, { shaderLocation: 1, offset: 12, format: 'float32x3' }] }] }, fragment: { module: shader, entryPoint: 'fragmentMain', targets: [{ format }] }, primitive: { topology: 'triangle-list', cullMode: 'none' }, depthStencil: { format: 'depth24plus', depthWriteEnabled: true, depthCompare: 'less' } })
     const wallPipeline=await device.createRenderPipelineAsync({layout:meshLayout,vertex:{module:shader,entryPoint:'vertexMain',buffers:[{arrayStride:24,attributes:[{shaderLocation:0,offset:0,format:'float32x3'},{shaderLocation:1,offset:12,format:'float32x3'}]}]},fragment:{module:shader,entryPoint:'fragmentWall',targets:[{format,blend:{color:{srcFactor:'src-alpha',dstFactor:'one-minus-src-alpha',operation:'add'},alpha:{srcFactor:'one',dstFactor:'one-minus-src-alpha',operation:'add'}}}]},primitive:{topology:'triangle-list',cullMode:'none'},depthStencil:{format:'depth24plus',depthWriteEnabled:false,depthCompare:'less-equal'}})
-    const volumeShader = device.createShaderModule({ code: volumeWgsl })
+    const volumeShader = surfacesOnly ? null : device.createShaderModule({ code: volumeWgsl })
     const fieldSampler = device.createSampler({minFilter:'linear',magFilter:'linear'})
-    const volumePipeline = await device.createRenderPipelineAsync({ layout: 'auto', vertex: { module: volumeShader, entryPoint: 'vertexMain' }, fragment: { module: volumeShader, entryPoint: 'fragmentMain', targets: [{ format }] } })
+    const volumePipeline = volumeShader && await device.createRenderPipelineAsync({ layout: 'auto', vertex: { module: volumeShader, entryPoint: 'vertexMain' }, fragment: { module: volumeShader, entryPoint: 'fragmentMain', targets: [{ format }] } })
     const uniform = device.createBuffer({ size: 80, usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST })
     const volumeUniform = device.createBuffer({ size: 672, usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST })
     const makeFloorTexture = (width: number, height: number) => device.createTexture({
@@ -75,7 +75,7 @@ async function webgpu(onLost: () => void): Promise<Backend> {
     let wallBuffer:GPUBuffer|null=null, surfaces=new Float32Array(),surfaceOpacity=WALL_OPACITY
     let volumeGroup: GPUBindGroup | null = null, count = 0, bounds = [1, 1, 1], contours = Array(8).fill(-1), palette = new Float32Array(132), roofSlope = .32, slicePlane = [0,0,1,0]
     const bindVolume = () => {
-      if (!depth || !color || !fieldTexture) return
+      if (!volumePipeline || !depth || !color || !fieldTexture) return
       volumeGroup = device.createBindGroup({ layout: volumePipeline.getBindGroupLayout(0), entries: [
         { binding: 0, resource: { buffer: volumeUniform } }, { binding: 1, resource: color.createView() },
         { binding: 2, resource: depth.createView() }, { binding: 3, resource: fieldTexture.createView() },
@@ -89,7 +89,7 @@ async function webgpu(onLost: () => void): Promise<Backend> {
       resize() {
         depth?.destroy(); color?.destroy()
         depth = device.createTexture({ size: [canvas.width, canvas.height], format: 'depth24plus', usage: GPUTextureUsage.RENDER_ATTACHMENT | GPUTextureUsage.TEXTURE_BINDING })
-        color = device.createTexture({ size: [canvas.width, canvas.height], format, usage: GPUTextureUsage.RENDER_ATTACHMENT | GPUTextureUsage.TEXTURE_BINDING })
+        if (volumePipeline) color = device.createTexture({ size: [canvas.width, canvas.height], format, usage: GPUTextureUsage.RENDER_ATTACHMENT | GPUTextureUsage.TEXTURE_BINDING })
         bindVolume()
       },
       upload(data, field) {
@@ -106,22 +106,27 @@ async function webgpu(onLost: () => void): Promise<Backend> {
         wallBuffer=surfaces.length ? device.createBuffer({size:surfaces.byteLength,usage:GPUBufferUsage.VERTEX|GPUBufferUsage.COPY_DST}) : null
         buffer = device.createBuffer({ size: Math.max(24, data.byteLength), usage: GPUBufferUsage.VERTEX | GPUBufferUsage.COPY_DST })
         device.queue.writeBuffer(buffer, 0, data.buffer as ArrayBuffer, data.byteOffset, data.byteLength)
+        count = data.length / 6
+        if (!volumePipeline) return
         fieldTexture = device.createTexture({ size: [field.width, field.height * field.layers], format: 'rgba8unorm', usage: GPUTextureUsage.TEXTURE_BINDING | GPUTextureUsage.COPY_DST })
         device.queue.writeTexture({ texture: fieldTexture }, field.pixels.buffer as ArrayBuffer, { bytesPerRow: field.width * 4 }, { width: field.width, height: field.height * field.layers })
-        bounds = field.bounds; roofSlope = field.roofSlope ?? .32; slicePlane = field.slicePlane || [0,0,1,0]; palette = field.palette ? new Float32Array(field.palette) : new Float32Array(132); contours=Array.from({length:8},(_,i)=>field.contours[i]?.normalized ?? -1); count = data.length / 6; bindVolume()
+        bounds = field.bounds; roofSlope = field.roofSlope ?? .32; slicePlane = field.slicePlane || [0,0,1,0]; palette = field.palette ? new Float32Array(field.palette) : new Float32Array(132); contours=Array.from({length:8},(_,i)=>field.contours[i]?.normalized ?? -1); bindVolume()
       },
       draw(matrix, presentation) {
-        if (!depth || !color || !buffer || !volumeGroup) return
+        if (!depth || !buffer || (volumePipeline && !volumeGroup)) return
         device.queue.writeBuffer(uniform,0,new Float32Array([...matrix,surfaceOpacity,0,0,0]).buffer)
-        const params = new Float32Array([...inverseMatrix(matrix), ...bounds, presentation, ...contours, ...palette, roofSlope, 0, 0, 0, ...slicePlane])
-        device.queue.writeBuffer(volumeUniform, 0, params.buffer)
         const encoder = device.createCommandEncoder()
-        const pass = encoder.beginRenderPass({ colorAttachments: [{ view: color.createView(), clearValue: clear, loadOp: 'clear', storeOp: 'store' }], depthStencilAttachment: { view: depth.createView(), depthClearValue: 1, depthLoadOp: 'clear', depthStoreOp: 'store' } })
+        const target = color ?? context.getCurrentTexture()
+        const pass = encoder.beginRenderPass({ colorAttachments: [{ view: target.createView(), clearValue: clear, loadOp: 'clear', storeOp: 'store' }], depthStencilAttachment: { view: depth.createView(), depthClearValue: 1, depthLoadOp: 'clear', depthStoreOp: 'store' } })
         pass.setPipeline(pipeline); pass.setBindGroup(0, bindGroup); pass.setVertexBuffer(0, buffer); pass.draw(count)
         if(wallBuffer && surfaces.length){const sorted=sortWallSurfaces(surfaces,matrix);device.queue.writeBuffer(wallBuffer,0,sorted.buffer);pass.setPipeline(wallPipeline);pass.setBindGroup(0,bindGroup);pass.setVertexBuffer(0,wallBuffer);pass.draw(surfaces.length/6)}
         pass.end()
-        const composite = encoder.beginRenderPass({ colorAttachments: [{ view: context.getCurrentTexture().createView(), clearValue: clear, loadOp: 'clear', storeOp: 'store' }] })
-        composite.setPipeline(volumePipeline); composite.setBindGroup(0, volumeGroup); composite.draw(3); composite.end()
+        if (volumePipeline && volumeGroup) {
+          const params = new Float32Array([...inverseMatrix(matrix), ...bounds, presentation, ...contours, ...palette, roofSlope, 0, 0, 0, ...slicePlane])
+          device.queue.writeBuffer(volumeUniform, 0, params.buffer)
+          const composite = encoder.beginRenderPass({ colorAttachments: [{ view: context.getCurrentTexture().createView(), clearValue: clear, loadOp: 'clear', storeOp: 'store' }] })
+          composite.setPipeline(volumePipeline); composite.setBindGroup(0, volumeGroup); composite.draw(3); composite.end()
+        }
         device.queue.submit([encoder.finish()])
       },
       dispose() { disposed = true; floorTexture.destroy(); depth?.destroy(); color?.destroy(); fieldTexture?.destroy(); buffer?.destroy(); wallBuffer?.destroy(); uniform.destroy(); volumeUniform.destroy(); context.unconfigure(); device.destroy() },
@@ -129,7 +134,7 @@ async function webgpu(onLost: () => void): Promise<Backend> {
   } catch (reason) { device.destroy(); throw reason }
 }
 
-function webgl(): Backend {
+function webgl(surfacesOnly = false): Backend {
   const canvas = document.createElement('canvas')
   const gl = canvas.getContext('webgl2', { antialias: true, alpha: false, powerPreference: 'low-power' })
   if (!gl) throw new Error('3D graphics unavailable')
@@ -150,7 +155,7 @@ function webgl(): Backend {
     in vec3 position; in vec3 color; uniform mat4 matrix; out vec3 vColor;
     void main() { gl_Position=matrix*vec4(position,1.); gl_Position.z=2.*gl_Position.z-gl_Position.w; vColor=color; }`, `#version 300 es
     precision highp float; in vec3 vColor; uniform float opacity; uniform sampler2D floorTexture; out vec4 outputColor; void main() { if(vColor.x<0.) { vec2 uv=vColor.yz; vec4 texel=texture(floorTexture,uv); bool inside=all(greaterThanEqual(uv,vec2(0.))) && all(lessThanEqual(uv,vec2(1.))); outputColor=vec4(mix(vec3(.969,.969,.949),texel.rgb,inside?texel.a:0.),1.); } else outputColor=vec4(vColor,opacity); }`)
-  const volumeProgram = programFor(volumeVertexGl, volumeFragmentGl)
+  const volumeProgram = surfacesOnly ? null : programFor(volumeVertexGl, volumeFragmentGl)
   const buffer = gl.createBuffer()!, vao = gl.createVertexArray()!, screenVao = gl.createVertexArray()!
   gl.bindVertexArray(vao); gl.bindBuffer(gl.ARRAY_BUFFER, buffer)
   for (const [name, offset] of [['position', 0], ['color', 12]] as const) { const location = gl.getAttribLocation(program, name); gl.enableVertexAttribArray(location); gl.vertexAttribPointer(location, 3, gl.FLOAT, false, 24, offset) }
@@ -160,10 +165,13 @@ function webgl(): Backend {
   let surfaces=new Float32Array(),surfaceOpacity=WALL_OPACITY
   const opacityLocation=gl.getUniformLocation(program,'opacity')
   const matrixLocation = gl.getUniformLocation(program, 'matrix')
-  const inverseLocation = gl.getUniformLocation(volumeProgram, 'inverseCamera'), boundsLocation = gl.getUniformLocation(volumeProgram, 'bounds')
-  const slicePlaneLocation=gl.getUniformLocation(volumeProgram,'slicePlane'), roofSlopeLocation=gl.getUniformLocation(volumeProgram,'roofSlope'), contoursLocation=gl.getUniformLocation(volumeProgram,'contours[0]'), paletteLocation=gl.getUniformLocation(volumeProgram,'palette[0]')
-  gl.useProgram(volumeProgram)
-  for (const [i, name] of ['sceneColor', 'sceneDepth', 'field'].entries()) gl.uniform1i(gl.getUniformLocation(volumeProgram, name), i)
+  const volumeLocation = (name:string) => volumeProgram && gl.getUniformLocation(volumeProgram, name)
+  const inverseLocation = volumeLocation('inverseCamera'), boundsLocation = volumeLocation('bounds')
+  const slicePlaneLocation=volumeLocation('slicePlane'), roofSlopeLocation=volumeLocation('roofSlope'), contoursLocation=volumeLocation('contours[0]'), paletteLocation=volumeLocation('palette[0]')
+  if (volumeProgram) {
+    gl.useProgram(volumeProgram)
+    for (const [i, name] of ['sceneColor', 'sceneDepth', 'field'].entries()) gl.uniform1i(volumeLocation(name), i)
+  }
   const framebuffer = gl.createFramebuffer()!
   const texture = () => {
     const t = gl.createTexture()!
@@ -189,6 +197,7 @@ function webgl(): Backend {
     canvas, name: 'WebGL',
     resize() {
       gl.viewport(0, 0, canvas.width, canvas.height)
+      if (!volumeProgram) return
       gl.bindTexture(gl.TEXTURE_2D, color); gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA8, canvas.width, canvas.height, 0, gl.RGBA, gl.UNSIGNED_BYTE, null)
       gl.bindTexture(gl.TEXTURE_2D, depth); gl.texImage2D(gl.TEXTURE_2D, 0, gl.DEPTH_COMPONENT24, canvas.width, canvas.height, 0, gl.DEPTH_COMPONENT, gl.UNSIGNED_INT, null)
       gl.bindFramebuffer(gl.FRAMEBUFFER, framebuffer)
@@ -206,17 +215,19 @@ function webgl(): Backend {
         gl.activeTexture(gl.TEXTURE0)
       }
       gl.bindBuffer(gl.ARRAY_BUFFER, buffer); gl.bufferData(gl.ARRAY_BUFFER, data, gl.STATIC_DRAW); count = data.length / 6
+      if (!volumeProgram) return
       gl.bindTexture(gl.TEXTURE_2D, fieldTexture); gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA8, field.width, field.height * field.layers, 0, gl.RGBA, gl.UNSIGNED_BYTE, field.pixels)
       bounds = field.bounds; roofSlope = field.roofSlope ?? .32; slicePlane = field.slicePlane || [0,0,1,0]; palette = field.palette ? new Float32Array(field.palette) : new Float32Array(132); contours=Array.from({length:8},(_,i)=>field.contours[i]?.normalized ?? -1)
     },
     draw(matrix, presentation) {
-      gl.bindFramebuffer(gl.FRAMEBUFFER, framebuffer); gl.enable(gl.DEPTH_TEST); gl.clear(gl.COLOR_BUFFER_BIT | gl.DEPTH_BUFFER_BIT)
+      gl.bindFramebuffer(gl.FRAMEBUFFER, volumeProgram ? framebuffer : null); gl.enable(gl.DEPTH_TEST); gl.clear(gl.COLOR_BUFFER_BIT | gl.DEPTH_BUFFER_BIT)
       gl.useProgram(program); gl.bindVertexArray(vao); gl.uniformMatrix4fv(matrixLocation, false, matrix);gl.uniform1f(opacityLocation,1);gl.drawArrays(gl.TRIANGLES, 0, count)
       if(surfaces.length){
         gl.enable(gl.BLEND);gl.blendFunc(gl.SRC_ALPHA,gl.ONE_MINUS_SRC_ALPHA);gl.depthMask(false)
         gl.bindVertexArray(wallVao);gl.bindBuffer(gl.ARRAY_BUFFER,wallBuffer);gl.bufferData(gl.ARRAY_BUFFER,sortWallSurfaces(surfaces,matrix),gl.DYNAMIC_DRAW);gl.uniform1f(opacityLocation,surfaceOpacity);gl.drawArrays(gl.TRIANGLES,0,surfaces.length/6)
         gl.depthMask(true);gl.disable(gl.BLEND)
       }
+      if (!volumeProgram) return
       gl.bindFramebuffer(gl.FRAMEBUFFER, null); gl.disable(gl.DEPTH_TEST); gl.useProgram(volumeProgram); gl.bindVertexArray(screenVao)
       gl.uniformMatrix4fv(inverseLocation, false, inverseMatrix(matrix)); gl.uniform4f(boundsLocation, ...bounds as [number,number,number], presentation); gl.uniform1fv(contoursLocation, contours); gl.uniform4fv(paletteLocation, palette); gl.uniform1f(roofSlopeLocation, roofSlope); gl.uniform4fv(slicePlaneLocation, slicePlane)
       for (const [i,t] of [color, depth, fieldTexture].entries()) { gl.activeTexture(gl.TEXTURE0 + i); gl.bindTexture(gl.TEXTURE_2D, t) }
@@ -231,10 +242,10 @@ export const sceneZoomLimits = { nearest: .65, farthest: 3 } as const
 type ScreenPoint = [number, number]
 export type LivingSceneCamera={azimuth:number;elevation:number;zoom:number;target:Vec3|null;extent:number|null;mapOffset?:ScreenPoint}
 
-export async function createLivingScene(host: HTMLElement, onProject: (matrix: Float32Array, width: number, height: number, zoom: number) => void, onLost: () => void, camera: {targetHeight?:number;elevation?:number;zoom?:number;animateIntro?:boolean;backend?:'webgl';orbitPivot?:()=>Vec3|null;mapZoom?: { wholeFarmMesh:()=>Float32Array | undefined }} = {}) {
+export async function createLivingScene(host: HTMLElement, onProject: (matrix: Float32Array, width: number, height: number, zoom: number) => void, onLost: () => void, camera: {surfacesOnly?:boolean;targetHeight?:number;elevation?:number;zoom?:number;animateIntro?:boolean;backend?:'webgl';orbitPivot?:()=>Vec3|null;mapZoom?: { fixedPlan?:()=>boolean; wholeFarmMesh:()=>Float32Array | undefined }} = {}) {
   let backend: Backend
-  if(camera.backend==='webgl')backend=webgl()
-  else try { backend = await webgpu(onLost) } catch { backend = webgl() }
+  if(camera.backend==='webgl')backend=webgl(camera.surfacesOnly)
+  else try { backend = await webgpu(onLost,camera.surfacesOnly) } catch { backend = webgl(camera.surfacesOnly) }
   const { canvas } = backend
   canvas.setAttribute('aria-hidden','true')
   host.prepend(canvas)
@@ -261,7 +272,7 @@ export async function createLivingScene(host: HTMLElement, onProject: (matrix: F
       const ratio = zoom / next
       // Ease back to the farm centre over the last part of the outward travel.
       const far = sceneZoomLimits.farthest
-      const recenter = next > zoom && next > far - 1 && camera.mapZoom.wholeFarmMesh()
+      const recenter = !camera.mapZoom.fixedPlan?.() && next > zoom && next > far - 1 && camera.mapZoom.wholeFarmMesh()
         ? (far - next) / Math.min(1, far - zoom) : 1
       mapOffset = [
         (mapOffset[0] * ratio + anchor[0] * (1 - ratio)) * recenter,
@@ -292,8 +303,9 @@ export async function createLivingScene(host: HTMLElement, onProject: (matrix: F
   const down=(e:PointerEvent) => {
     const target = e.target instanceof Element ? e.target : null
     if (camera.orbitPivot && (e.button !== 0 || (target !== canvas && !target?.closest('.nc-farm-zone-label')))) return
-    const pivot = camera.orbitPivot?.()
-    if (camera.orbitPivot && !pivot) return
+    const flat = camera.mapZoom?.fixedPlan?.()
+    const pivot = flat ? null : camera.orbitPivot?.()
+    if (!flat && camera.orbitPivot && !pivot) return
     orbit = pivot && !pointers.size ? {pivot, x:e.clientX, y:e.clientY, dragging:false} : null
     if (orbit) centerOn(orbit.pivot)
     pointers.set(e.pointerId,{x:e.clientX,y:e.clientY})
@@ -304,7 +316,10 @@ export async function createLivingScene(host: HTMLElement, onProject: (matrix: F
     const before=pointers.get(e.pointerId); if (!before) return
     pointers.set(e.pointerId,{x:e.clientX,y:e.clientY})
     if (pointers.size===2) { const [a,b]=[...pointers.values()]; const d=Math.hypot(a.x-b.x,a.y-b.y); if (pinch) setZoom(zoom*pinch/d); pinch=d }
-    else {
+    else if (camera.mapZoom?.fixedPlan?.()) {
+      mapOffset[0] += 2 * (e.clientX - before.x) / Math.max(1, width)
+      mapOffset[1] -= 2 * (e.clientY - before.y) / Math.max(1, height)
+    } else {
       const start = orbit && !orbit.dragging ? orbit : before
       if (orbit && !orbit.dragging && Math.hypot(e.clientX-start.x,e.clientY-start.y)<=6) return
       const yaw = azimuth-(e.clientX-start.x)*.006
@@ -320,7 +335,7 @@ export async function createLivingScene(host: HTMLElement, onProject: (matrix: F
   }
   const up=(e:PointerEvent) => { if (pointers.delete(e.pointerId)) { orbit=null; pinch=0 } }
   const wheel=(e:WheelEvent) => {
-    if (!e.altKey || (e.target instanceof Element && e.target.closest('.nc-farm-camera'))) return
+    if ((!camera.mapZoom?.fixedPlan?.() && !e.altKey) || (e.target instanceof Element && e.target.closest('.nc-farm-camera'))) return
     e.preventDefault()
     const pixels = e.deltaY * (e.deltaMode === 1 ? 16 : e.deltaMode === 2 ? height : 1)
     setZoom(zoom*Math.exp(pixels*.001), camera.mapZoom ? screenAnchor(e.clientX, e.clientY) : undefined)
@@ -335,8 +350,10 @@ export async function createLivingScene(host: HTMLElement, onProject: (matrix: F
       const aspect=width/height, distance=(focusSize ?? size)*(aspect<1 ? 2.45 : 1.8)*(camera.mapZoom ? 1 : zoom)*(1+.1*(1-progress))
       const a=azimuth+.08*(1-progress)
       const eye:Vec3=[(focusTarget?.[0] ?? 0)+Math.sin(a)*Math.cos(elevation)*distance,Math.sin(elevation)*distance+(focusTarget?.[1] ?? camera.targetHeight ?? 0),(focusTarget?.[2] ?? 0)+Math.cos(a)*Math.cos(elevation)*distance]
-      const matrix=cameraMatrix(eye,focusTarget ?? [0,camera.targetHeight ?? size*.035,0],aspect)
-      const framingMesh = camera.mapZoom?.wholeFarmMesh()
+      const flat = camera.mapZoom?.fixedPlan?.()
+      const matrix = flat ? planCameraMatrix(focusTarget ?? [0,0,0], focusSize ?? size, aspect)
+        : cameraMatrix(eye,focusTarget ?? [0,camera.targetHeight ?? size*.035,0],aspect)
+      const framingMesh = flat ? undefined : camera.mapZoom?.wholeFarmMesh()
       if (framingMesh) centerMeshProjection(matrix, framingMesh)
       if (camera.mapZoom) transformMapProjection(matrix, 1 / zoom, mapOffset[0], mapOffset[1])
       // Whole-farm silhouette centering changes with orientation. Compensate its
