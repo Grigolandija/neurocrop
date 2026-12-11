@@ -517,66 +517,121 @@ test('Farm plan keeps the Node list open across placements and recentres a panne
   await expect(picker).toBeVisible()
 })
 
-for (const layer of ['Equipment', '2D heatmap']) {
-  test(`Overview orbits the pressed area or the whole farm in ${layer}`, async ({page}) => {
-    await openMappedFarm(page)
-    const scene=page.locator('.nc-farm-scene')
-    const outlines=scene.locator('.nc-farm-zone-outlines polygon')
-    await page.getByRole('group',{name:'Whole farm view'}).getByRole('button',{name:layer,exact:true}).click()
-    await expect(scene.getByRole('button',{name:'Fit view'})).toBeEnabled()
-    await scene.scrollIntoViewIfNeeded()
-    const zoom=scene.getByRole('slider',{name:'Map zoom'})
-    await zoom.fill('120')
-    const frame=()=>scene.evaluate(async host=>{
-      await new Promise<void>(resolve=>requestAnimationFrame(()=>requestAnimationFrame(()=>resolve())))
-      const rings=Array.from(host.querySelectorAll<SVGPolygonElement>('polygon'),p=>Array.from(p.points))
-      const box=host.getBoundingClientRect()
-      // The diagonals of each projected rectangle intersect at its physical centre.
-      function center(a:DOMPoint,b:DOMPoint,c:DOMPoint,d:DOMPoint) {
-        const vx=c.x-a.x,vy=c.y-a.y,wx=d.x-b.x,wy=d.y-b.y
-        const t=((b.x-a.x)*wy-(b.y-a.y)*wx)/(vx*wy-vy*wx)
-        return {x:box.x+a.x+t*vx,y:box.y+a.y+t*vy}
-      }
-      return {room:center(rings[0][0],rings[0][1],rings[0][2],rings[0][3]),
-        farm:center(rings[0][0],rings[1][1],rings[1][2],rings[0][3]),
-        roomB:center(rings[1][0],rings[1][1],rings[1][2],rings[1][3]),
-        middle:{x:box.x+box.width/2,y:box.y+box.height/2}, blank:{x:box.x+9,y:box.y+9}, corner:rings[0][0].x}
-    })
-    for(const axis of ['room','farm'] as const) {
-      const initial=await frame(), press=axis==='room'?initial.room:initial.blank
-      await page.mouse.move(press.x,press.y)
-      await expect(outlines.first()).toHaveAttribute('data-active',axis==='room'?'true':'false')
-      await page.mouse.down()
-      const centered=await frame()
-      expect(Math.hypot(centered[axis].x-centered.middle.x,centered[axis].y-centered.middle.y)).toBeLessThan(3)
-      await page.mouse.move(press.x+145,press.y+35,{steps:10})
-      await expect(outlines.first()).toHaveAttribute('data-active',axis==='room'?'true':'false')
-      await page.mouse.up()
-      const after=await frame()
-      expect(Math.abs(after.corner-centered.corner)).toBeGreaterThan(5)
-      expect(Math.hypot(after[axis].x-after.middle.x,after[axis].y-after.middle.y)).toBeLessThan(3)
-      await expect(scene).not.toHaveAttribute('data-isolated-area',/.+/)
+test('Overview orbits the pressed area or the whole farm in Equipment', async ({page}) => {
+  await openMappedFarm(page)
+  const scene=page.locator('.nc-farm-scene')
+  const outlines=scene.locator('.nc-farm-zone-outlines polygon')
+  await page.getByRole('group',{name:'Whole farm view'}).getByRole('button',{name:'Equipment',exact:true}).click()
+  await expect(scene.getByRole('button',{name:'Fit view'})).toBeEnabled()
+  await scene.scrollIntoViewIfNeeded()
+  const zoom=scene.getByRole('slider',{name:'Map zoom'})
+  await zoom.fill('120')
+  const frame=()=>scene.evaluate(async host=>{
+    await new Promise<void>(resolve=>requestAnimationFrame(()=>requestAnimationFrame(()=>resolve())))
+    const rings=Array.from(host.querySelectorAll<SVGPolygonElement>('polygon'),p=>Array.from(p.points))
+    const box=host.getBoundingClientRect()
+    // The diagonals of each projected rectangle intersect at its physical centre.
+    function center(a:DOMPoint,b:DOMPoint,c:DOMPoint,d:DOMPoint) {
+      const vx=c.x-a.x,vy=c.y-a.y,wx=d.x-b.x,wy=d.y-b.y
+      const t=((b.x-a.x)*wy-(b.y-a.y)*wx)/(vx*wy-vy*wx)
+      return {x:box.x+a.x+t*vx,y:box.y+a.y+t*vy}
     }
-    const label=scene.locator('[data-orbit-area="b"]')
-    await expect(zoom).toHaveValue('120')
-    await scene.getByRole('button',{name:'Fit view'}).click()
-    const roomB=(await frame()).roomB
-    await page.mouse.move(roomB.x,roomB.y)
-    await expect(label).toHaveAttribute('data-hovered','true')
-    const labelBox=(await label.boundingBox())!
-    const x=labelBox.x+labelBox.width/2,y=labelBox.y+labelBox.height/2
-    await page.mouse.move(x,y);await page.mouse.down();await page.mouse.move(x-100,y+15,{steps:8});await page.mouse.up()
-    await expect(scene).not.toHaveAttribute('data-isolated-area',/.+/)
-    await scene.getByRole('button',{name:'Fit view'}).click()
-    const click=(await frame()).roomB
-    await page.mouse.move(click.x+12,click.y+12)
-    await page.mouse.down()
-    const held=await frame()
-    expect(Math.hypot(held.roomB.x-held.middle.x,held.roomB.y-held.middle.y)).toBeLessThan(3)
-    await page.mouse.up()
-    await expect(scene).toHaveAttribute('data-isolated-area','b')
+    return {room:center(rings[0][0],rings[0][1],rings[0][2],rings[0][3]),
+      farm:center(rings[0][0],rings[1][1],rings[1][2],rings[0][3]),
+      roomB:center(rings[1][0],rings[1][1],rings[1][2],rings[1][3]),
+      middle:{x:box.x+box.width/2,y:box.y+box.height/2}, blank:{x:box.x+9,y:box.y+9}, corner:rings[0][0].x}
   })
-}
+  for(const axis of ['room','farm'] as const) {
+    const initial=await frame(), press=axis==='room'?initial.room:initial.blank
+    await page.mouse.move(press.x,press.y)
+    await expect(outlines.first()).toHaveAttribute('data-active',axis==='room'?'true':'false')
+    await page.mouse.down()
+    const centered=await frame()
+    expect(Math.hypot(centered[axis].x-centered.middle.x,centered[axis].y-centered.middle.y)).toBeLessThan(3)
+    await page.mouse.move(press.x+145,press.y+35,{steps:10})
+    await expect(outlines.first()).toHaveAttribute('data-active',axis==='room'?'true':'false')
+    await page.mouse.up()
+    const after=await frame()
+    expect(Math.abs(after.corner-centered.corner)).toBeGreaterThan(5)
+    expect(Math.hypot(after[axis].x-after.middle.x,after[axis].y-after.middle.y)).toBeLessThan(3)
+    await expect(scene).not.toHaveAttribute('data-isolated-area',/.+/)
+  }
+  const label=scene.locator('[data-orbit-area="b"]')
+  await expect(zoom).toHaveValue('120')
+  await scene.getByRole('button',{name:'Fit view'}).click()
+  const roomB=(await frame()).roomB
+  await page.mouse.move(roomB.x,roomB.y)
+  await expect(label).toHaveAttribute('data-hovered','true')
+  const labelBox=(await label.boundingBox())!
+  const x=labelBox.x+labelBox.width/2,y=labelBox.y+labelBox.height/2
+  await page.mouse.move(x,y);await page.mouse.down();await page.mouse.move(x-100,y+15,{steps:8});await page.mouse.up()
+  await expect(scene).not.toHaveAttribute('data-isolated-area',/.+/)
+  await scene.getByRole('button',{name:'Fit view'}).click()
+  const click=(await frame()).roomB
+  await page.mouse.move(click.x+12,click.y+12)
+  await page.mouse.down()
+  const held=await frame()
+  expect(Math.hypot(held.roomB.x-held.middle.x,held.roomB.y-held.middle.y)).toBeLessThan(3)
+  await page.mouse.up()
+  await expect(scene).toHaveAttribute('data-isolated-area','b')
+})
+
+test('Overview pans its fixed plan and restores the separate farm and room viewports', async ({page}) => {
+  await openMappedFarm(page)
+  const scene = page.locator('.nc-farm-scene')
+  const slider = scene.getByRole('slider', {name:'Map zoom'})
+  const area = page.getByRole('combobox', {name:'Choose an Area to inspect'})
+  const heatmap = page.getByRole('button', {name:'2D heatmap', exact:true})
+  const equipment = page.getByRole('button', {name:'Equipment', exact:true})
+  const polygon = scene.locator('.nc-farm-zone-outlines polygon').first()
+  const points = async () => {
+    await expect(polygon).toHaveAttribute('points', /,/)
+    return polygon.evaluate(el => Array.from((el as SVGPolygonElement).points, p => [p.x,p.y]))
+  }
+  async function pan(dx: number, dy: number) {
+    await scene.scrollIntoViewIfNeeded()
+    const box = (await scene.boundingBox())!
+    const x = box.x + box.width * .42, y = box.y + box.height * .45
+    const before = await points()
+    expect(Math.abs(before[1][1] - before[0][1])).toBeLessThan(.1)
+    expect(Math.abs(before[2][0] - before[1][0])).toBeLessThan(.1)
+    await page.mouse.move(x, y)
+    await page.mouse.down()
+    await page.mouse.move(x+dx, y+dy, {steps:6})
+    await page.mouse.up()
+    await expect.poll(async () => (await points()).every(([x,y],i) =>
+      Math.abs(x-before[i][0]-dx)<1 && Math.abs(y-before[i][1]-dy)<1)).toBe(true)
+    return points()
+  }
+  await heatmap.click()
+  await expect(slider).toHaveValue('100')
+  await scene.locator('canvas').hover({position:{x:150,y:90}})
+  await page.mouse.wheel(0,-120)
+  await expect(slider).not.toHaveValue('100')
+  const farmZoom = await slider.inputValue()
+  const farm = await pan(32,26)
+  await area.selectOption('a')
+  await expect(slider).toHaveValue('100')
+  await slider.fill('125')
+  await expect(slider).toHaveAttribute('aria-valuetext','125%')
+  const room = await pan(-36,18)
+  await equipment.click()
+  await heatmap.click()
+  await expect(slider).toHaveValue('125')
+  await expect.poll(points).toEqual(room)
+  await area.selectOption('b')
+  await expect(slider).toHaveValue('100')
+  await pan(14,-16)
+  await area.selectOption('a')
+  await expect.poll(points).toEqual(room)
+  await page.reload()
+  await expect(slider).toHaveValue('125')
+  await expect.poll(points).toEqual(room)
+  await area.selectOption('')
+  await heatmap.click()
+  await expect(slider).toHaveValue(farmZoom)
+  await expect.poll(points).toEqual(farm)
+})
 
 test('Overview switches directly between the 2D heatmap and whole farm and restores the current member’s choice', async ({ page }) => {
   const session = await openMappedFarm(page)
@@ -645,11 +700,30 @@ test('a platform administrator can revisit an Area map and switch to 3D without 
   await area.selectOption('b')
   const map = page.getByRole('region', { name: 'Room 2 live climate map', exact: true })
   await expect(map.locator('.gh-canvas-shell')).toBeVisible()
+  const drawing = map.locator('.konvajs-content')
+  const key = 'neurocrop.heatmap.camera.v1:' + JSON.stringify(['test:farm-section', 'standalone:b'])
+  const viewport = () => page.evaluate(k => JSON.parse(sessionStorage.getItem(k) || 'null'), key)
+  await drawing.hover()
+  await page.mouse.wheel(0,-120)
+  await expect.poll(async () => (await viewport())?.zoom ?? 1).toBeLessThan(1)
+  const zoomed = await viewport()
+  const box = (await drawing.boundingBox())!
+  const x = box.x + box.width / 2, y = box.y + box.height / 2
+  await page.mouse.move(x, y)
+  await page.mouse.down()
+  await page.mouse.move(x+36, y+20, {steps:6})
+  await page.mouse.up()
+  await expect.poll(async () => (await viewport()).mapOffset[0]).toBeGreaterThan(zoomed.mapOffset[0])
+  await page.mouse.move(1,1)
+  const moved = await drawing.screenshot()
   await page.reload()
   await expect(area).toHaveValue('b')
   const threeD = map.getByRole('button', { name: '3D', exact: true })
   await threeD.click()
   await expect(threeD).toHaveAttribute('aria-pressed', 'true')
+  await map.getByRole('button', {name:'2D',exact:true}).click()
+  await page.mouse.move(1,1)
+  await expect.poll(async () => (await drawing.screenshot()).equals(moved)).toBe(true)
 })
 
 for (const engine of ['WebGPU', 'WebGL'] as const) {
@@ -673,6 +747,7 @@ for (const engine of ['WebGPU', 'WebGL'] as const) {
     await expect(farm).toHaveAttribute('data-isolated-area', 'a')
     await expect(other).toHaveCount(0)
     expect((await farmCanvas.boundingBox())!.width).toBeLessThan(before!.width)
+    const equipmentZoom = await farm.getByRole('slider',{name:'Map zoom'}).inputValue()
     await page.getByRole('button', { name: 'Open 2D map', exact: true }).click()
     await expect(farm).toHaveAttribute('data-room-layer','heatmap')
     await expect(farm).toHaveAttribute('data-floor-ready','true')
@@ -686,7 +761,7 @@ for (const engine of ['WebGPU', 'WebGL'] as const) {
     await page.getByRole('group',{name:'Room view'}).getByRole('button',{name:'Equipment'}).click()
     await expect(farm).toHaveAttribute('data-room-layer','equipment')
     await expect(markers).toHaveCount(0)
-    await expect(slider).toHaveValue('150')
+    await expect(slider).toHaveValue(equipmentZoom)
     await expect(page.locator('.nc-farm-area-summary')).toBeVisible()
     await expect(farm).toHaveAttribute('data-isolated-area', 'a')
     await page.locator('.nc-farm-monitor-toolbar').getByRole('button', { name: 'Back to whole farm', exact: true }).click()

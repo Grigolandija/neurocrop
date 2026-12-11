@@ -1,5 +1,5 @@
 /// <reference types="@webgpu/types" />
-import { cameraMatrix, inverseMatrix, project, type Vec3 } from './sceneMath'
+import { cameraMatrix, inverseMatrix, planCameraMatrix, project, type Vec3 } from './sceneMath'
 import { centerMeshProjection, transformMapProjection } from './sceneFraming'
 import { sortWallSurfaces,WALL_OPACITY } from './wallSurfaces'
 import type { VolumeField } from './sceneGeometry'
@@ -231,7 +231,7 @@ export const sceneZoomLimits = { nearest: .65, farthest: 3 } as const
 type ScreenPoint = [number, number]
 export type LivingSceneCamera={azimuth:number;elevation:number;zoom:number;target:Vec3|null;extent:number|null;mapOffset?:ScreenPoint}
 
-export async function createLivingScene(host: HTMLElement, onProject: (matrix: Float32Array, width: number, height: number, zoom: number) => void, onLost: () => void, camera: {targetHeight?:number;elevation?:number;zoom?:number;animateIntro?:boolean;backend?:'webgl';orbitPivot?:()=>Vec3|null;mapZoom?: { wholeFarmMesh:()=>Float32Array | undefined }} = {}) {
+export async function createLivingScene(host: HTMLElement, onProject: (matrix: Float32Array, width: number, height: number, zoom: number) => void, onLost: () => void, camera: {targetHeight?:number;elevation?:number;zoom?:number;animateIntro?:boolean;backend?:'webgl';orbitPivot?:()=>Vec3|null;mapZoom?: { fixedPlan?:()=>boolean; wholeFarmMesh:()=>Float32Array | undefined }} = {}) {
   let backend: Backend
   if(camera.backend==='webgl')backend=webgl()
   else try { backend = await webgpu(onLost) } catch { backend = webgl() }
@@ -261,7 +261,7 @@ export async function createLivingScene(host: HTMLElement, onProject: (matrix: F
       const ratio = zoom / next
       // Ease back to the farm centre over the last part of the outward travel.
       const far = sceneZoomLimits.farthest
-      const recenter = next > zoom && next > far - 1 && camera.mapZoom.wholeFarmMesh()
+      const recenter = !camera.mapZoom.fixedPlan?.() && next > zoom && next > far - 1 && camera.mapZoom.wholeFarmMesh()
         ? (far - next) / Math.min(1, far - zoom) : 1
       mapOffset = [
         (mapOffset[0] * ratio + anchor[0] * (1 - ratio)) * recenter,
@@ -292,8 +292,9 @@ export async function createLivingScene(host: HTMLElement, onProject: (matrix: F
   const down=(e:PointerEvent) => {
     const target = e.target instanceof Element ? e.target : null
     if (camera.orbitPivot && (e.button !== 0 || (target !== canvas && !target?.closest('.nc-farm-zone-label')))) return
-    const pivot = camera.orbitPivot?.()
-    if (camera.orbitPivot && !pivot) return
+    const flat = camera.mapZoom?.fixedPlan?.()
+    const pivot = flat ? null : camera.orbitPivot?.()
+    if (!flat && camera.orbitPivot && !pivot) return
     orbit = pivot && !pointers.size ? {pivot, x:e.clientX, y:e.clientY, dragging:false} : null
     if (orbit) centerOn(orbit.pivot)
     pointers.set(e.pointerId,{x:e.clientX,y:e.clientY})
@@ -304,7 +305,10 @@ export async function createLivingScene(host: HTMLElement, onProject: (matrix: F
     const before=pointers.get(e.pointerId); if (!before) return
     pointers.set(e.pointerId,{x:e.clientX,y:e.clientY})
     if (pointers.size===2) { const [a,b]=[...pointers.values()]; const d=Math.hypot(a.x-b.x,a.y-b.y); if (pinch) setZoom(zoom*pinch/d); pinch=d }
-    else {
+    else if (camera.mapZoom?.fixedPlan?.()) {
+      mapOffset[0] += 2 * (e.clientX - before.x) / Math.max(1, width)
+      mapOffset[1] -= 2 * (e.clientY - before.y) / Math.max(1, height)
+    } else {
       const start = orbit && !orbit.dragging ? orbit : before
       if (orbit && !orbit.dragging && Math.hypot(e.clientX-start.x,e.clientY-start.y)<=6) return
       const yaw = azimuth-(e.clientX-start.x)*.006
@@ -320,7 +324,7 @@ export async function createLivingScene(host: HTMLElement, onProject: (matrix: F
   }
   const up=(e:PointerEvent) => { if (pointers.delete(e.pointerId)) { orbit=null; pinch=0 } }
   const wheel=(e:WheelEvent) => {
-    if (!e.altKey || (e.target instanceof Element && e.target.closest('.nc-farm-camera'))) return
+    if ((!camera.mapZoom?.fixedPlan?.() && !e.altKey) || (e.target instanceof Element && e.target.closest('.nc-farm-camera'))) return
     e.preventDefault()
     const pixels = e.deltaY * (e.deltaMode === 1 ? 16 : e.deltaMode === 2 ? height : 1)
     setZoom(zoom*Math.exp(pixels*.001), camera.mapZoom ? screenAnchor(e.clientX, e.clientY) : undefined)
@@ -335,8 +339,10 @@ export async function createLivingScene(host: HTMLElement, onProject: (matrix: F
       const aspect=width/height, distance=(focusSize ?? size)*(aspect<1 ? 2.45 : 1.8)*(camera.mapZoom ? 1 : zoom)*(1+.1*(1-progress))
       const a=azimuth+.08*(1-progress)
       const eye:Vec3=[(focusTarget?.[0] ?? 0)+Math.sin(a)*Math.cos(elevation)*distance,Math.sin(elevation)*distance+(focusTarget?.[1] ?? camera.targetHeight ?? 0),(focusTarget?.[2] ?? 0)+Math.cos(a)*Math.cos(elevation)*distance]
-      const matrix=cameraMatrix(eye,focusTarget ?? [0,camera.targetHeight ?? size*.035,0],aspect)
-      const framingMesh = camera.mapZoom?.wholeFarmMesh()
+      const flat = camera.mapZoom?.fixedPlan?.()
+      const matrix = flat ? planCameraMatrix(focusTarget ?? [0,0,0], focusSize ?? size, aspect)
+        : cameraMatrix(eye,focusTarget ?? [0,camera.targetHeight ?? size*.035,0],aspect)
+      const framingMesh = flat ? undefined : camera.mapZoom?.wholeFarmMesh()
       if (framingMesh) centerMeshProjection(matrix, framingMesh)
       if (camera.mapZoom) transformMapProjection(matrix, 1 / zoom, mapOffset[0], mapOffset[1])
       // Whole-farm silhouette centering changes with orientation. Compensate its

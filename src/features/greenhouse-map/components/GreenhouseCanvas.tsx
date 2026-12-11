@@ -1,5 +1,6 @@
 import { outlinePoints } from '../../../../backend/area-map-outline.js'
 import Konva from 'konva'
+import { readHeatmapViewport, writeHeatmapViewport } from '../heatmapViewport'
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { createPortal } from 'react-dom'
 import { Circle, Group, Image as KonvaImage, Layer, Line, Rect, Stage, Text, Transformer } from 'react-konva'
@@ -29,6 +30,7 @@ export type FloorHeatmap = SensorDisplay & {
 export type FloorHeatmapListener = (floor: FloorHeatmap | null) => void
 
 type Props = {
+  viewportKey?: string
   onFloorHeatmap?: FloorHeatmapListener
   map: GreenhouseMap
   mode: MapMode
@@ -401,7 +403,7 @@ function ObjectShape({ object, map, selected, editable, environmentView, viewSca
   </Group>
 }
 
-export default function GreenhouseCanvas({ map, mode, readOnly = false, showObjectNames = true, legendHost, soilProfileHost, compactLegend = false, soilEcDepthCm, target, colorMode = 'condition', language = 'en', selectedIds, snap, onSelect, onMove, onUpdate, onAdd, onRenderReady, referenceTime, onFloorHeatmap }: Props) {
+export default function GreenhouseCanvas({ map, mode, readOnly = false, showObjectNames = true, legendHost, soilProfileHost, compactLegend = false, soilEcDepthCm, target, colorMode = 'condition', language = 'en', selectedIds, snap, onSelect, onMove, onUpdate, onAdd, onRenderReady, referenceTime, onFloorHeatmap, viewportKey }: Props) {
   const hostRef = useRef<HTMLDivElement>(null)
   const stageRef = useRef<Konva.Stage>(null)
   const transformerRef = useRef<Konva.Transformer>(null)
@@ -422,12 +424,25 @@ export default function GreenhouseCanvas({ map, mode, readOnly = false, showObje
   const metricLabel = (key: GreenhouseMap['heatmapSettings']['metric']) =>
     language === 'lt' ? METRICS[key].labelLt : METRICS[key].label
 
-  const fit = useCallback(() => {
+  const fittedScale = useMemo(() => {
     const paddingX = readOnly ? 16 : 85
     const paddingY = readOnly ? 16 : 90
-    const scale = Math.max(readOnly ? .01 : 2, Math.min((size.width - paddingX * 2) / map.dimensions.widthM, (size.height - paddingY * 2) / map.dimensions.lengthM))
-    setView({ scale, x: (size.width - map.dimensions.widthM * scale) / 2, y: (size.height - map.dimensions.lengthM * scale) / 2 })
+    return Math.max(readOnly ? .01 : 2, Math.min((size.width - paddingX * 2) / map.dimensions.widthM, (size.height - paddingY * 2) / map.dimensions.lengthM))
   }, [map.dimensions.lengthM, map.dimensions.widthM, readOnly, size])
+  const fit = useCallback(() => {
+    const saved = viewportKey ? readHeatmapViewport(viewportKey) : null
+    const scale = fittedScale / (saved?.zoom ?? 1)
+    const [dx, dy] = saved?.mapOffset ?? [0, 0]
+    setView({scale, x: (size.width * (1 + dx) - map.dimensions.widthM * scale) / 2,
+      y: (size.height * (1 - dy) - map.dimensions.lengthM * scale) / 2})
+  }, [fittedScale, size, map.dimensions.widthM, map.dimensions.lengthM, viewportKey])
+  function moveView(next: typeof view) {
+    setView(next)
+    if (viewportKey) writeHeatmapViewport(viewportKey, {zoom: fittedScale / next.scale, mapOffset: [
+      (2 * next.x + map.dimensions.widthM * next.scale) / size.width - 1,
+      1 - (2 * next.y + map.dimensions.lengthM * next.scale) / size.height,
+    ]})
+  }
 
   useEffect(() => {
     const host = hostRef.current
@@ -870,17 +885,17 @@ export default function GreenhouseCanvas({ map, mode, readOnly = false, showObje
           if (panning) event.target.getStage()?.startDrag()
         }
       }}
-      onDragEnd={(event) => { if (!readOnly && event.target === event.target.getStage()) setView((current) => ({ ...current, x: event.target.x(), y: event.target.y() })) }}
-      draggable={!readOnly && panning} x={view.x} y={view.y} scaleX={view.scale} scaleY={view.scale}
-      onWheel={readOnly ? undefined : (event) => {
+      onDragEnd={(event) => { if ((!readOnly || viewportKey) && event.target === event.target.getStage()) moveView({ ...view, x: event.target.x(), y: event.target.y() }) }}
+      draggable={!!viewportKey || (!readOnly && panning)} x={view.x} y={view.y} scaleX={view.scale} scaleY={view.scale}
+      onWheel={readOnly && !viewportKey ? undefined : (event) => {
         event.evt.preventDefault()
         const stage = stageRef.current
         const pointer = stage?.getPointerPosition()
         if (!stage || !pointer) return
         const oldScale = view.scale
-        const nextScale = Math.max(8, Math.min(140, event.evt.deltaY > 0 ? oldScale / 1.08 : oldScale * 1.08))
+        const nextScale = Math.max(viewportKey ? fittedScale / 3 : 8, Math.min(viewportKey ? fittedScale / .65 : 140, event.evt.deltaY > 0 ? oldScale / 1.08 : oldScale * 1.08))
         const world = { x: (pointer.x - view.x) / oldScale, y: (pointer.y - view.y) / oldScale }
-        setView({ scale: nextScale, x: pointer.x - world.x * nextScale, y: pointer.y - world.y * nextScale })
+        moveView({ scale: nextScale, x: pointer.x - world.x * nextScale, y: pointer.y - world.y * nextScale })
       }}
     >
       <Layer listening={false} imageSmoothingEnabled>

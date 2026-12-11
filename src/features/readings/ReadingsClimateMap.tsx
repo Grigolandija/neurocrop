@@ -14,6 +14,7 @@ import {
 } from '../greenhouse-map/services/areaMapRepository'
 import { historyFrameEndIso, latestCompletedHistoryFrameIndex } from '../greenhouse-map/services/historyFrameSelection'
 import { savedAreaPositions } from '../greenhouse-map/savedAreaPositions'
+import { heatmapViewportKey } from '../greenhouse-map/heatmapViewport'
 import { prepareReadOnlyClimateMap } from './prepareReadOnlyClimateMap'
 import '../../styles/climate-map.css'
 
@@ -31,11 +32,12 @@ type Props = {
   areaNavigation?: ReactNode
   onFloorHeatmap?: FloorHeatmapListener
   only2D?: boolean
+  cameraScope?: string
   metric?: MetricKey
   onMetricChange?: (metric: MetricKey) => void
 }
 
-export default function ReadingsClimateMap({ areaId, refreshToken, presentation = 'readings', areaNavigation, only2D = false, metric: controlledMetric, onMetricChange, onFloorHeatmap }: Props) {
+export default function ReadingsClimateMap({ areaId, refreshToken, presentation = 'readings', areaNavigation, only2D = false, metric: controlledMetric, onMetricChange, onFloorHeatmap, cameraScope }: Props) {
   const navigate = useNavigate()
   const { language } = useInterfaceLanguage()
   const lithuanian = language === 'lt'
@@ -382,6 +384,7 @@ export default function ReadingsClimateMap({ areaId, refreshToken, presentation 
     </Suspense> : <div className={onFloorHeatmap ? "nfm-floor-raster-status" : "nc-climate-map-canvas"}>
       <GreenhouseCanvas
         map={map}
+        viewportKey={cameraScope && heatmapViewportKey(cameraScope, 'standalone:' + context.area.id)}
         onFloorHeatmap={onFloorHeatmap}
         mode="environment"
         readOnly

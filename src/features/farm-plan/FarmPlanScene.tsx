@@ -2,6 +2,7 @@ import { useCallback, useEffect, useMemo, useRef, useState, type PointerEvent as
 import { useInterfaceLanguage } from '../../i18n'
 import type { FloorHeatmap } from '../greenhouse-map/components/GreenhouseCanvas'
 import { pointInPolygon } from '../greenhouse-map/heatmap/rasterInterpolation'
+import { heatmapViewportKey, readHeatmapViewport, writeHeatmapViewport } from '../greenhouse-map/heatmapViewport'
 import { createLivingScene, sceneZoomLimits, type LivingScene } from '../living-greenhouse/gpuScene'
 import { planToScene, project, type Vec3 } from '../living-greenhouse/sceneMath'
 import type { FarmAreaComparison } from './farmMonitoringData'
@@ -12,7 +13,7 @@ import { farmSceneEmphasis,highlightFarmArea,isolateFarmArea,textureFarmFloor,te
 import type { FarmMaps } from './farmLayoutData'
 import { focusFarmSceneArea as focusArea,farmViewKey,rememberFarmScene,restoreFarmScene,type FarmSceneMemory } from './farmViewMemory'
 import type { FarmHeatmap } from './farmHeatmap'
-import { farmOverviewCamera } from './farmOverviewCamera'
+import { farmHeatmapCamera, farmOverviewCamera } from './farmOverviewCamera'
 import { FloorLineOverlay, type DrawFloorLines, type FloorLineRoom } from './FloorLineOverlay'
 import { FloorSensorMarkers } from './FloorSensorMarkers'
 import './farm-plan.css'
@@ -68,7 +69,7 @@ function projectFloorSensors(elements: Map<string, HTMLDivElement>, matrix: Floa
   return byArea
 }
 
-export default function FarmPlanScene({plan:source,areas,onAreaSelect,selectedAreaId,isolatedAreaId,floorMode=false,floorHeatmap,farmHeatmap,maps=EMPTY_MAPS,cameraMemory,comparison,monitoringActive=true}: {farmHeatmap?:FarmHeatmap|null;floorMode?:boolean;floorHeatmap?:FloorHeatmap|null;cameraMemory?:FarmSceneMemory;maps?:FarmMaps;plan:FarmPlanDocument;areas:FarmArea[];onAreaSelect?:(areaId:string)=>void;selectedAreaId?:string|null;isolatedAreaId?:string|null;comparison?:Record<string,FarmAreaComparison>;monitoringActive?:boolean}){
+export default function FarmPlanScene({plan:source,areas,onAreaSelect,selectedAreaId,isolatedAreaId,floorMode=false,floorHeatmap,farmHeatmap,maps=EMPTY_MAPS,cameraMemory,cameraScope,comparison,monitoringActive=true}: {farmHeatmap?:FarmHeatmap|null;floorMode?:boolean;floorHeatmap?:FloorHeatmap|null;cameraMemory?:FarmSceneMemory;cameraScope?:string;maps?:FarmMaps;plan:FarmPlanDocument;areas:FarmArea[];onAreaSelect?:(areaId:string)=>void;selectedAreaId?:string|null;isolatedAreaId?:string|null;comparison?:Record<string,FarmAreaComparison>;monitoringActive?:boolean}){
   // Scope only the rendered document; retain original coordinates and all persisted layouts.
   const document=useMemo(()=>isolatedAreaId ? {...source,areas:source.areas.filter(a=>a.id===isolatedAreaId)} : source,[source,isolatedAreaId])
   const plan=useMemo(()=>farmPlanScene(document),[document])
@@ -98,8 +99,8 @@ export default function FarmPlanScene({plan:source,areas,onAreaSelect,selectedAr
   const host=useRef<HTMLDivElement>(null),scene=useRef<LivingScene|null>(null)
   const [ownMemory]=useState<FarmSceneMemory>(()=>new Map()),memory=cameraMemory || ownMemory
   const cameraAreaId=isolatedAreaId || (comparison ? null : selectedAreaId)
-  const viewKey=farmViewKey(cameraAreaId)
-  const latest=useRef({plan,mesh,geometry,field,cameraAreaId,viewKey,comparing:!!comparison})
+  const viewKey=(floorMode ? 'heatmap:' : '') + farmViewKey(cameraAreaId)
+  const latest=useRef({plan,mesh,geometry,field,cameraAreaId,viewKey,floorMode,comparing:!!comparison})
   const autoFrame=useRef(true)
   const orbitPivot=useRef<Vec3|null>(null)
   const suppressLabelClick=useRef(false)
@@ -117,28 +118,59 @@ export default function FarmPlanScene({plan:source,areas,onAreaSelect,selectedAr
   }), [document.areas, farmHeatmap, floorHeatmap, isolatedAreaId])
   const polygons=useRef(new Map<string,SVGPolygonElement>()),labels=useRef(new Map<string,HTMLButtonElement>())
   const down=useRef<{x:number;y:number;id:number;moved:boolean;areaId?:string}|null>(null)
+  const fitView = useCallback(() => {
+    if (!scene.current || !host.current) return
+    const current = latest.current
+    const viewport = {width: host.current.clientWidth, height: host.current.clientHeight}
+    const view = current.floorMode ? farmHeatmapCamera(current.plan, viewport)
+      : current.comparing ? farmOverviewCamera(current.plan, viewport, current.mesh.vertices) : null
+    if (view) scene.current.restoreCamera(view)
+    else focusArea(scene.current, current.plan, current.cameraAreaId)
+  }, [])
+  const saveView = useCallback(() => {
+    if (!scene.current) return
+    const current = latest.current
+    rememberFarmScene(memory, current.viewKey, scene.current, siteDimensions(current.plan))
+    if (current.floorMode && cameraScope) {
+      const {zoom, mapOffset} = scene.current.getCamera()
+      if (mapOffset) writeHeatmapViewport(heatmapViewportKey(cameraScope, current.viewKey), {zoom, mapOffset})
+    }
+  }, [memory, cameraScope])
+  const restoreView = useCallback(() => {
+    if (!scene.current) return
+    const current = latest.current
+    autoFrame.current = !restoreFarmScene(memory, current.viewKey, scene.current, siteDimensions(current.plan))
+    if (!autoFrame.current) return
+    fitView()
+    if (current.floorMode && cameraScope) {
+      const saved = readHeatmapViewport(heatmapViewportKey(cameraScope, current.viewKey))
+      if (saved) {
+        scene.current.restoreCamera({...scene.current.getCamera(), ...saved})
+        autoFrame.current = false
+      }
+    }
+  }, [memory, cameraScope, fitView])
   useEffect(()=>{
     const previous=siteDimensions(latest.current.plan),changedView=latest.current.viewKey!==viewKey
-    if(changedView && scene.current)rememberFarmScene(memory,latest.current.viewKey,scene.current,previous)
+    if(changedView)saveView()
     // Growing storage bounds changes the scene origin; keep the camera attached to the same space.
     if(previous.widthM!==dimensions.widthM || previous.lengthM!==dimensions.lengthM)scene.current?.shiftOrigin([(previous.widthM-dimensions.widthM)/2,0,(dimensions.lengthM-previous.lengthM)/2])
-    latest.current={plan,mesh,geometry,field,cameraAreaId,viewKey,comparing:!!comparison}
+    latest.current={plan,mesh,geometry,field,cameraAreaId,viewKey,floorMode,comparing:!!comparison}
     scene.current?.update(geometry.vertices,Math.max(dimensions.widthM,dimensions.lengthM),field)
     scene.current?.setPresentation('points')
     if(scene.current && changedView){
-      if(!restoreFarmScene(memory,viewKey,scene.current,dimensions))focusArea(scene.current,plan,cameraAreaId)
-      const room=plan.zones.find(zone=>zone.id===cameraAreaId)
+      restoreView()
+      const room=!comparison && plan.zones.find(zone=>zone.id===cameraAreaId)
       if(room)scene.current.centerOn(farmPivot(plan,room))
     }
-  },[plan,mesh,geometry,field,dimensions,cameraAreaId,viewKey,memory,comparison])
+  },[plan,mesh,geometry,field,dimensions,cameraAreaId,viewKey,floorMode,saveView,restoreView,comparison])
   useEffect(()=>{
     if(!host.current)return
     let cancelled=false
     const element=host.current
     const frame=()=>{
       if(!autoFrame.current || !latest.current.comparing || !scene.current)return
-      const view=farmOverviewCamera(latest.current.plan,{width:element.clientWidth,height:element.clientHeight},latest.current.mesh.vertices)
-      if(view)scene.current.restoreCamera(view)
+      fitView()
     }
     const observer=new ResizeObserver(frame)
     observer.observe(element)
@@ -184,20 +216,19 @@ export default function FarmPlanScene({plan:source,areas,onAreaSelect,selectedAr
     },()=>{if(!cancelled)setFailed(true)},{
       animateIntro:false,elevation:.85,zoom:1.05,
       orbitPivot: ()=>orbitPivot.current,
-      mapZoom: { wholeFarmMesh: () => latest.current.cameraAreaId ? undefined : latest.current.mesh.vertices },
+      mapZoom: { fixedPlan: () => latest.current.floorMode, wholeFarmMesh: () => latest.current.cameraAreaId ? undefined : latest.current.mesh.vertices },
     }).then(renderer=>{
       if(cancelled){renderer.dispose();return}
       scene.current=renderer
       const current=latest.current,d=siteDimensions(current.plan)
       renderer.update(current.geometry.vertices,Math.max(d.widthM,d.lengthM),current.field)
       renderer.setPresentation('points')
-      if(restoreFarmScene(memory,current.viewKey,renderer,d))autoFrame.current=false
-      else if(current.comparing)frame()
-      else focusArea(renderer,current.plan,current.cameraAreaId)
+      restoreView()
       setReady(true)
     }).catch(()=>{if(!cancelled)setFailed(true)})
-    return ()=>{cancelled=true;observer.disconnect();if(scene.current){rememberFarmScene(memory,latest.current.viewKey,scene.current,siteDimensions(latest.current.plan));scene.current.dispose();scene.current=null}}
-  },[memory])
+    window.addEventListener('pagehide',saveView)
+    return ()=>{cancelled=true;window.removeEventListener('pagehide',saveView);observer.disconnect();if(scene.current){saveView();scene.current.dispose();scene.current=null}}
+  },[fitView,saveView,restoreView])
   const hit=(event:ReactPointerEvent<HTMLDivElement>)=>{
     if(!projection.current || !host.current)return null
     const rect=host.current.getBoundingClientRect(),view=projection.current
@@ -217,12 +248,12 @@ export default function FarmPlanScene({plan:source,areas,onAreaSelect,selectedAr
     orbitPivot.current=null
     if(!plan.zones.length)return
     autoFrame.current=false
-    orbitPivot.current=farmPivot(plan,zone)
+    if(!floorMode)orbitPivot.current=farmPivot(plan,zone)
   }
   const hover=(id:string|null)=>{if(!down.current)setHovered(id)}
   return <div className="nc-farm-scene-shell" data-overview-heatmap-settled={monitoringActive && comparison && (ready || failed) && Object.values(comparison).every(summary=>summary.state!=='loading') ? 'true' : undefined}>
     <div className="nc-farm-scene" ref={host} role="group" aria-label={floorMode && !isolatedAreaId ? (lt ? 'Viso ūkio šilumos žemėlapis' : 'Whole farm heatmap') : floorMode ? lt ? 'Zonos šilumos žemėlapis' : 'Area heatmap' : isolatedAreaId ? lt ? 'Pasirinktos Area 3D vaizdas.' : 'Selected Area 3D view.' : lt ? 'Bendras 3D ūkio planas. Pasirinkite zoną.' : 'Farm 3D plan. Select an Area.'} data-hovered={!!hoverAreaId} data-comparing={!!comparison} data-selected-area={!!comparison && !!selectedAreaId} data-isolated-area={isolatedAreaId || undefined} data-room-layer={isolatedAreaId || farmHeatmap ? floorMode ? 'heatmap' : 'equipment' : undefined} data-floor-ready={floorMode && (floorHeatmap?.hasHeatmap || (farmHeatmap && [...farmHeatmap.areas.values()].some(tile => tile.hasHeatmap))) || undefined}
-      onWheelCapture={event=>{if(event.altKey)autoFrame.current=false}}
+      onWheelCapture={event=>{if(floorMode || event.altKey)autoFrame.current=false}}
       onPointerDownCapture={pointerDown}
       onPointerMove={event=>{const start=down.current;if(start && (start.id!==event.pointerId || Math.hypot(event.clientX-start.x,event.clientY-start.y)>6)){start.moved=true;autoFrame.current=false}if(event.buttons || interactive(event))return;setHovered(hit(event)?.id || null)}}
       onPointerLeave={()=>hover(null)} onPointerCancel={()=>{down.current=null;setHovered(null)}} onLostPointerCapture={event=>{if(down.current?.id===event.pointerId){down.current=null;setHovered(null)}}}
@@ -268,11 +299,7 @@ export default function FarmPlanScene({plan:source,areas,onAreaSelect,selectedAr
             if (!scene.current) return
             scene.current.reset()
             autoFrame.current = true
-            const current = latest.current
-            const view = current.comparing && host.current
-              ? farmOverviewCamera(current.plan, { width: host.current.clientWidth, height: host.current.clientHeight }, current.mesh.vertices) : null
-            if (view) scene.current.restoreCamera(view)
-            else focusArea(scene.current, current.plan)
+            fitView()
           }}><i className="fa-solid fa-expand" aria-hidden="true" /></button>
       </div>
       {!plan.buildings.length && ready && <p className="nc-farm-scene-empty">{lt ? 'Pridėkite pirmą Area plano redaktoriuje.' : 'Add the first Area in the plan editor.'}</p>}

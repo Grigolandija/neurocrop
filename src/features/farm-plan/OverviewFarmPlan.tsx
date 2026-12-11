@@ -24,7 +24,7 @@ type Props = {
   refreshToken: number
   enabled?: boolean
   onAreaSelect: (id: string) => void
-  renderMap: (navigation?: ReactNode, only2D?: boolean, onFloorHeatmap?: FloorHeatmapListener) => ReactNode
+  renderMap: (navigation?: ReactNode, only2D?: boolean, onFloorHeatmap?: FloorHeatmapListener, cameraScope?: string) => ReactNode
   metric: MetricKey
   onMetricChange: (metric: MetricKey) => void
   signalReady?: boolean
@@ -170,7 +170,7 @@ function OverviewMapView({ areaStatus, areaId, areaOptions, refreshToken, onArea
       </label>}
     </div>}
     {error && <div className="nc-farm-overview-error" role="status">{error}<button type="button" onClick={onRetry}>{lt ? 'Bandyti dar kartą' : 'Retry'}</button></div>}
-    {showHeatmap ? <div className="nc-farm-detail-map">{renderMap(undefined, false) || <>
+    {showHeatmap ? <div className="nc-farm-detail-map">{renderMap(undefined, false, undefined, context?.draftScope) || <>
       <div className="nc-farm-help" data-overview-heatmap-settled="true">{lt ? 'Pasirinkta zona neturi paruošto žemėlapio.' : 'The map is not configured for this Area.'}</div>
     </>}</div> : context && plan && <>
       <header className="nc-farm-monitor-toolbar">
@@ -196,7 +196,7 @@ function OverviewMapView({ areaStatus, areaId, areaOptions, refreshToken, onArea
         </div>
       </header>
       <div className="nc-farm-monitor-body" data-focused={!!focused}>
-        <FarmPlanScene farmHeatmap={farmHeatmap} floorMode={farmHeatmapActive || (!!focused && view === 'floor')} floorHeatmap={view === 'floor' ? floorHeatmap : null} key={farmViewKey(focused?.id)} cameraMemory={cameraMemory} isolatedAreaId={focused?.id} plan={plan} maps={maps} areas={context.areas} onAreaSelect={focused ? undefined : choose} selectedAreaId={focused?.id || null} comparison={comparisons} monitoringActive={signalReady} />
+        <FarmPlanScene farmHeatmap={farmHeatmap} floorMode={farmHeatmapActive || (!!focused && view === 'floor')} floorHeatmap={view === 'floor' ? floorHeatmap : null} key={farmViewKey(focused?.id)} cameraMemory={cameraMemory} cameraScope={context.draftScope} isolatedAreaId={focused?.id} plan={plan} maps={maps} areas={context.areas} onAreaSelect={focused ? undefined : choose} selectedAreaId={focused?.id || null} comparison={comparisons} monitoringActive={signalReady} />
         {focused && <FarmAreaSummary key={focused.id} name={focused.name} summary={comparisons[focused.id]} metric={metric} refreshToken={refreshToken + retry} lt={lt} targetsUnavailable={activeMonitoring?.targetsUnavailable || false} onClose={back} onRetry={onRetry} floorActive={view === 'floor'} onMap={() => setView(view === 'floor' ? 'focus' : 'floor')}>
           <div className="nfm-floor-controls" hidden={view !== 'floor'}>
             {renderMap(undefined, true, setFloorHeatmap) || <p className="nfm-floor-notice" role="status">{lt ? 'Ši patalpa neturi paruošto šilumos žemėlapio.' : 'No heatmap is configured for this room.'}</p>}
