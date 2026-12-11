@@ -6,13 +6,14 @@ import { METRICS, type MetricKey } from '../greenhouse-map/model'
 import { scaleGradient } from '../greenhouse-map/heatmap/heatmapColorScale'
 import type { AreaMapContext } from '../greenhouse-map/services/areaMapRepository'
 import { livingMap } from '../living-greenhouse/livingData'
-import { editableFarmPlan, farmPlanRepository, type FarmPlanContext } from './farmPlanData'
+import { farmPlanRepository, type FarmPlanContext } from './farmPlanData'
 import { summarizeFarmArea } from './farmMonitoringData'
 import { loadFarmMonitoring } from './farmMonitoringRepository'
 import { savedAreaPositions } from '../greenhouse-map/savedAreaPositions'
 import { buildFarmHeatmap } from './farmHeatmap'
 import FarmPlanScene from './FarmPlanScene'
 import FarmAreaSummary from './FarmAreaSummary'
+import { lazyPlanLayer } from './lazyPlanLayer'
 import { farmViewKey, type FarmSceneMemory } from './farmViewMemory'
 import './farm-plan.css'
 import './farm-monitoring.css'
@@ -52,7 +53,7 @@ export default function OverviewFarmPlan(props: Props) {
   useEffect(() => {
     if (!enabled) return
     let active = true
-    farmPlanRepository.load().then(value => { editableFarmPlan(value.plan); if (active) { setContext(value); setError('') } }).catch(() => { if (active) setError(lt ? 'Bendro plano įkelti nepavyko.' : 'The farm plan could not be loaded.') })
+    farmPlanRepository.load().then(value => { if (active) { setContext(value); setError('') } }).catch(() => { if (active) setError(lt ? 'Bendro plano įkelti nepavyko.' : 'The farm plan could not be loaded.') })
     return () => { active = false }
     // Loads follow refreshes; a language change must not replace the current camera or view.
     // eslint-disable-next-line react-hooks/exhaustive-deps
@@ -82,7 +83,7 @@ function OverviewMapView({ areaStatus, areaId, areaOptions, refreshToken, onArea
   const [floorHeatmap, setFloorHeatmap] = useState<FloorHeatmap | null>()
   const [monitoring, setMonitoring] = useState<Monitoring | null>(null), [now, setNow] = useState(() => Date.now())
   const [cameraMemory] = useState<FarmSceneMemory>(() => new Map())
-  const plan = useMemo(() => context ? editableFarmPlan(context.plan) : null, [context])
+  const plan = context?.plan
   const hasFarm = Boolean(context?.revision && plan?.areas.length)
   const showHeatmap = !hasFarm
   const farmHeatmapActive = hasFarm && view === 'heatmap'
@@ -126,9 +127,11 @@ function OverviewMapView({ areaStatus, areaId, areaOptions, refreshToken, onArea
       : savedAreaPositions(source, [], layout.areaId).map]
   })), [context, activeMonitoring])
   const focused = view === 'focus' || view === 'floor' ? plan?.areas.find(area => area.id === areaId) : undefined
-  const farmHeatmap = useMemo(() => farmHeatmapActive && plan
+  // Keep the last atlas across layer toggles. Each monitoring refresh, metric or freshness tick gets its own inputs.
+  const getFarmHeatmap = useMemo(() => lazyPlanLayer(() => plan
     ? buildFarmHeatmap(plan, context?.layouts || [], activeMonitoring?.contexts || {}, activeMonitoring?.failed || [], metric, now, lt ? 'lt' : 'en')
-    : null, [farmHeatmapActive, plan, context, activeMonitoring, metric, now, lt])
+    : null), [plan, context, activeMonitoring, metric, now, lt])
+  const farmHeatmap = farmHeatmapActive ? getFarmHeatmap() : null
   function choose(id: string) {
     if (!focused) returnToFarmHeatmap.current = farmHeatmapActive
     setFloorHeatmap(undefined)

@@ -103,28 +103,24 @@ export default function ReadingsClimateMap({ areaId, refreshToken, presentation 
       }
       setError('')
     })
-    Promise.allSettled([
-      areaMapRepository.load(areaId),
-      areaMapRepository.loadHistory(areaId),
-    ])
-      .then(([contextResult, historyResult]) => {
+    areaMapRepository.loadHistory(areaId).then(next => {
+      if (cancelled) return
+      setHistory(next)
+      setHistoryIndex(latestCompletedHistoryFrameIndex(next))
+      setHistoryError(next.frames.some(frame => frame.nodes.length) ? '' : 'No historical climate measurements are available in the last 24 hours.')
+    }).catch(reason => {
+      if (cancelled) return
+      setHistory(null)
+      setTimeMode('live')
+      setHistoryError(reason instanceof Error ? reason.message : 'Historical climate data could not be loaded.')
+    })
+    areaMapRepository.load(areaId)
+      .then(next => {
         if (cancelled) return
-        if (contextResult.status === 'rejected') throw contextResult.reason
-        const next = contextResult.value
         if (!hasCurrentArea) {
           const savedMetric = next.map?.heatmapSettings.metric
           setOwnMetric(savedMetric && Object.hasOwn(METRICS, savedMetric) ? savedMetric : 'air-temperature')
           setTimeMode('live')
-        }
-        if (historyResult.status === 'fulfilled') {
-          setHistory(historyResult.value)
-          setHistoryIndex(latestCompletedHistoryFrameIndex(historyResult.value))
-          setHistoryError(historyResult.value.frames.some((frame) => frame.nodes.length)
-            ? ''
-            : 'No historical climate measurements are available in the last 24 hours.')
-        } else {
-          setHistory(null)
-          setHistoryError(historyResult.reason instanceof Error ? historyResult.reason.message : 'Historical climate data could not be loaded.')
         }
         contextRef.current = next
         setObservedNow(Date.now())

@@ -548,13 +548,13 @@ export default function GreenhouseCanvas({ map, mode, readOnly = false, showObje
       } finally {
         signalRendered()
       }
-    }, 180)
+    }, readOnly ? 0 : 180)
     return () => {
       window.clearTimeout(timer)
       window.cancelAnimationFrame(firstPaintFrame)
       window.cancelAnimationFrame(settledPaintFrame)
     }
-  }, [colorMode, map, mode, onRenderReady, points, referenceTime, soilEcAllValues, soilEcDepthCm])
+  }, [colorMode, map, mode, onRenderReady, points, readOnly, referenceTime, soilEcAllValues, soilEcDepthCm])
 
   const pointerWorld = useCallback(() => {
     const stage = stageRef.current

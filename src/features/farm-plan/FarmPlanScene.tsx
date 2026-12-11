@@ -6,19 +6,22 @@ import { heatmapViewportKey, readHeatmapViewport, writeHeatmapViewport } from '.
 import { createLivingScene, sceneZoomLimits, type LivingScene } from '../living-greenhouse/gpuScene'
 import { planToScene, project, type Vec3 } from '../living-greenhouse/sceneMath'
 import type { FarmAreaComparison } from './farmMonitoringData'
-import { siteVolume } from '../living-greenhouse/siteDemoGeometry'
+import type { VolumeField } from '../living-greenhouse/sceneGeometry'
 import { pickSitePoint, siteDimensions, zoneBounds } from '../living-greenhouse/siteDemoModel'
 import { farmPlanScene, type FarmPlanDocument, type FarmArea } from './farmPlanData'
-import { farmSceneEmphasis,highlightFarmArea,isolateFarmArea,textureFarmFloor,textureFarmFloors,wholeFarmSceneMesh } from './farmSceneGeometry'
+import { farmFloorMesh,farmSceneEmphasis,highlightFarmArea,isolateFarmArea,textureFarmFloor,textureFarmFloors,wholeFarmSceneMesh } from './farmSceneGeometry'
 import type { FarmMaps } from './farmLayoutData'
 import { focusFarmSceneArea as focusArea,farmViewKey,rememberFarmScene,restoreFarmScene,type FarmSceneMemory } from './farmViewMemory'
 import type { FarmHeatmap } from './farmHeatmap'
 import { farmHeatmapCamera, farmOverviewCamera } from './farmOverviewCamera'
 import { FloorLineOverlay, type DrawFloorLines, type FloorLineRoom } from './FloorLineOverlay'
 import { FloorSensorMarkers } from './FloorSensorMarkers'
+import { lazyPlanLayer } from './lazyPlanLayer'
 import './farm-plan.css'
 const EMPTY_MAPS:FarmMaps={}
 const outlineHeightM = .07
+// The plan renders surfaces only. The shared renderer requires a bound volume texture.
+const emptyVolume: VolumeField = {width:1, height:1, layers:1, pixels:new Uint8Array(4), bounds:[1,1,1], levels:[], contours:[]}
 
 function farmPivot(plan:ReturnType<typeof farmPlanScene>, zone?:ReturnType<typeof farmPlanScene>['zones'][number] | null):Vec3 {
   const bounds=zoneBounds(zone || {polygon:plan.zones.flatMap(z=>z.polygon)})
@@ -78,23 +81,23 @@ export default function FarmPlanScene({plan:source,areas,onAreaSelect,selectedAr
   const [hovered,setHovered]=useState<string|null>(null)
   const [ready,setReady]=useState(false),[failed,setFailed]=useState(false)
   const hoverAreaId=!isolatedAreaId && onAreaSelect && document.areas.some(a=>a.id===hovered) ? hovered : null
-  const farmMesh=useMemo(()=>wholeFarmSceneMesh(source,maps),[source,maps])
+  const equipmentMesh = useMemo(() => lazyPlanLayer(() => {
+    const farm = wholeFarmSceneMesh(source, maps)
+    return isolatedAreaId ? isolateFarmArea(farm, isolatedAreaId) : farm
+  }), [source, maps, isolatedAreaId])
   const mesh=useMemo(()=>{
-    if (!isolatedAreaId) {
-      if (!floorMode) return farmMesh
-      const surface = isolateFarmArea(farmMesh, null, true)
-      return farmHeatmap ? textureFarmFloors(surface, id => farmHeatmap.areas.get(id)?.region) : surface
-    }
-    const room = isolateFarmArea(farmMesh, isolatedAreaId, floorMode)
+    if (!floorMode) return equipmentMesh()
+    const room = farmFloorMesh(document)
+    if (farmHeatmap) return textureFarmFloors(room, id => farmHeatmap.areas.get(id)?.region)
     const area = document.areas[0]
-    if (!floorMode || !floorHeatmap || !area) return room
+    if (!floorHeatmap || !area) return room
     const bounds = zoneBounds(area)
     return textureFarmFloor(room, planToScene(bounds.minX,bounds.minY,0,source.dimensions),floorHeatmap.widthM,floorHeatmap.lengthM)
-  },[farmMesh,isolatedAreaId,floorMode,farmHeatmap,floorHeatmap,document.areas,source.dimensions])
+  },[equipmentMesh,floorMode,farmHeatmap,floorHeatmap,document,source.dimensions])
   const emphasis=farmSceneEmphasis(hoverAreaId,!!comparison,selectedAreaId)
-  const geometry=useMemo(()=>highlightFarmArea(mesh,farmHeatmap ? null : emphasis.areaId,!!comparison),[mesh,emphasis.areaId,comparison,farmHeatmap])
-  const climateField=useMemo(()=>siteVolume(null,'temperature',plan),[plan])
-  const field=useMemo(()=>({...climateField,floorRaster:floorMode ? farmHeatmap?.image ?? floorHeatmap?.image : undefined,surfaces:geometry.surfaces,surfaceOpacity:emphasis.opacity}),[climateField,geometry,emphasis.opacity,floorMode,floorHeatmap,farmHeatmap])
+  const highlight = floorMode ? null : emphasis.areaId, opacity = floorMode ? 1 : emphasis.opacity
+  const geometry=useMemo(()=>highlightFarmArea(mesh,highlight,!!comparison),[mesh,highlight,comparison])
+  const field=useMemo(()=>({...emptyVolume,floorRaster:floorMode ? farmHeatmap?.image ?? floorHeatmap?.image : undefined,surfaces:geometry.surfaces,surfaceOpacity:opacity}),[geometry,opacity,floorMode,floorHeatmap,farmHeatmap])
   const dimensions=useMemo(()=>siteDimensions(plan),[plan])
   const host=useRef<HTMLDivElement>(null),scene=useRef<LivingScene|null>(null)
   const [ownMemory]=useState<FarmSceneMemory>(()=>new Map()),memory=cameraMemory || ownMemory
@@ -214,7 +217,7 @@ export default function FarmPlanScene({plan:source,areas,onAreaSelect,selectedAr
         }
       }
     },()=>{if(!cancelled)setFailed(true)},{
-      animateIntro:false,elevation:.85,zoom:1.05,
+      surfacesOnly:true,animateIntro:false,elevation:.85,zoom:1.05,
       orbitPivot: ()=>orbitPivot.current,
       mapZoom: { fixedPlan: () => latest.current.floorMode, wholeFarmMesh: () => latest.current.cameraAreaId ? undefined : latest.current.mesh.vertices },
     }).then(renderer=>{

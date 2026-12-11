@@ -453,6 +453,28 @@ test('moved sensors disappear from the old heatmap and missing positions open th
   await expect(scene.locator('.nc-floor-sensor[data-area-id="a"]')).toHaveCount(3)
 })
 
+test('Overview draws live room readings while its history is still loading', async ({page}) => {
+  await openMappedFarm(page)
+  let release!: () => void
+  const pending = new Promise<void>(resolve => { release = resolve })
+  await page.route('**/areas/a/map/history*', async route => {
+    await pending
+    const observedAt = new Date().toISOString()
+    await route.fulfill({ json:{ frames:[{observedAt, nodes:[{devEui:'0011223344556600', measuredAt:observedAt, measurements:{airTemperatureC:18}}]}] } })
+  })
+  const historyRequested = page.waitForRequest('**/areas/a/map/history*')
+  const history = page.getByRole('button', {name:'History', exact:true})
+  try {
+    await page.getByRole('group',{name:'Whole farm view'}).getByRole('button',{name:'2D heatmap'}).click()
+    await page.getByRole('combobox',{name:'Choose an Area to inspect'}).selectOption('a')
+    await historyRequested
+    await expect(page.locator('.nc-farm-scene[data-isolated-area="a"]')).toHaveAttribute('data-floor-ready','true')
+    await expect(page.locator('.nc-floor-sensor-target')).toHaveCount(3)
+    await expect(history).toBeDisabled()
+  } finally { release() }
+  await expect(history).toBeEnabled()
+})
+
 test('Heatmap outlines stay uniform across room sizes and zoom levels', async ({page}) => {
   await openMappedFarm(page, true, 3, true)
   const scene = page.locator('.nc-farm-scene')
