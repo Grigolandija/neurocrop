@@ -10,9 +10,6 @@ type NodeHealthInput = {
   sensorPresence?: Record<string, boolean>
   errorFlags?: Record<string, boolean>
   errorCounters?: Record<string, number>
-  rssi?: number
-  snr?: number
-  spreadingFactor?: number
   lastReceivedAt?: string | null
   lastSeen?: string | null
 }
@@ -72,29 +69,6 @@ export function getHealthSummary(node: NodeHealthInput, freshness: Freshness) {
 
   if (reasons.length > 0) return { label: reasons[0], detail: reasons.join(' · '), tone: 'warning' }
   return { label: 'Healthy', detail: 'No active device faults', tone: 'optimal' }
-}
-
-export function formatSignal(node: NodeHealthInput) {
-  if (!Number.isFinite(node.rssi) || !Number.isFinite(node.snr)) return 'Signal unavailable'
-  const spreadingFactor = Number.isFinite(node.spreadingFactor) ? ` · SF${node.spreadingFactor}` : ''
-  return `${node.rssi} dBm · SNR ${node.snr}${spreadingFactor}`
-}
-
-export function getReportingModeLabel(profile: unknown) {
-  const key = String(profile || '').trim().toLowerCase().replace(/[\s-]+/g, '_')
-  const labels: Record<string, string> = { power_save: 'Power save', powersave: 'Power save', normal: 'Normal', intense: 'Intense' }
-  return labels[key] || (key ? key.replace(/_/g, ' ').replace(/\b\w/g, (letter) => letter.toUpperCase()) : 'Mode unavailable')
-}
-
-export function getFreshnessLabel(status: string, translate: Translator) {
-  const labels: Record<string, [string, string]> = {
-    live: ['Live', 'Tiesiogiai'],
-    delayed: ['Delayed', 'Vėluoja'],
-    stale: ['Stale', 'Pasenę'],
-    offline: ['Offline', 'Neprisijungęs'],
-  }
-  const label = labels[status] || ['Unknown', 'Nežinoma']
-  return translate(label[0], label[1])
 }
 
 export function formatFreshnessAge(ageSec: number | null | undefined, translate: Translator) {

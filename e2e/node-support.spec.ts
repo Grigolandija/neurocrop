@@ -39,7 +39,7 @@ test('node support explains sensor faults and loads trace only on demand, includ
   await expect(page.locator('.nc-node-uplink')).toContainText('Not reported')
   await expect(page.locator('.nc-node-uplink')).toContainText('Valid new measurement')
   await page.locator('.nc-node-support').scrollIntoViewIfNeeded()
-  await page.screenshot({ path: '/tmp/neurocrop-node-support-desktop.png', animations: 'disabled' })
+  await page.screenshot({ path: test.info().outputPath('neurocrop-node-support-desktop.png'), animations: 'disabled' })
   await page.getByRole('button', { name: 'LT', exact: true }).click()
   await expect(page.locator('.nc-node-support')).toContainText('Patikrinkite jutiklio jungtį')
   await expect(page.locator('.nc-node-uplink')).toContainText('Tinkamas naujas matavimas')
