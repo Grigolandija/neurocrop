@@ -91,13 +91,18 @@ export default function FarmAreaEditor({viewMemory,plan,layouts,onChange,areas,r
   const unit=view.width/size.width
   const gridStep=unit*12<=.25 ? .25 : unit*12<=1 ? 1 : 10**Math.ceil(Math.log10(unit*12))
   const points=(polygon:SitePoint[])=>polygon.map(p=>`${p.xM},${-p.yM}`).join(' ')
+  const centerOnArea=(drawing:DrawingView,b:ReturnType<typeof zoneBounds>):DrawingView=>({
+    ...drawing,x:(b.minX+b.maxX-drawing.width)/2,y:(b.minY+b.maxY-drawing.height)/2
+  })
   const setView=(next:DrawingView)=>setCamera({selection:selected,view:next})
   const zoom=(factor:number)=>{const width=Math.min(20000,Math.max(2,view.width*factor)),height=width/aspect;setView({x:view.x+(view.width-width)/2,y:view.y+(view.height-height)/2,width,height})}
   const fit=(all=false)=>setCamera({selection:selected,view:fitFarmDrawing(isolated || (!all && area) ? [area!] : plan.areas,aspect),fit:isolated || (!all && area) ? 'area' : 'plan'})
   const chooseArea=(id:string|null)=>{
     if(id===selected && isolated)return
     viewMemory.drawing.set(farmViewKey(isolated ? area?.id : null),{...view})
-    const target=plan.areas.find(a=>a.id===id),remembered=viewMemory.drawing.get(farmViewKey(target?.id))
+    const target=plan.areas.find(a=>a.id===id)
+    let remembered=viewMemory.drawing.get(farmViewKey(target?.id))
+    if(target && remembered)remembered=centerOnArea(remembered,zoneBounds(target))
     setCamera(remembered ? {selection:target?.id || null,view:remembered} : {selection:target?.id || null,view:fitFarmDrawing(target ? [target] : plan.areas,aspect),fit:target ? 'area' : 'plan'})
     setAlignmentGuides([]);setArranging(false);setSelected(id);setSelectedObject(null);setWall(null);setVertex(0);setMessage('');setPanel(null);setMode('equipment')
   }
@@ -136,7 +141,13 @@ export default function FarmAreaEditor({viewMemory,plan,layouts,onChange,areas,r
   const begin=(event:ReactPointerEvent<SVGElement>,id:string,index?:number,edge?:number)=>{
     if(disabled || event.button!==0)return
     event.stopPropagation();event.preventDefault();event.currentTarget.focus({preventScroll:true})
-    if(mode==='equipment'){if(!isolated){chooseArea(id);return}setSelectedObject(null);if(panel==='object')setPanel(null);return}
+    if(mode==='equipment'){
+      if(!isolated){chooseArea(id);return}
+      if(bounds)setView(centerOnArea(view,bounds))
+      setSelectedObject(null)
+      if(panel==='object')setPanel(null)
+      return
+    }
     setSelected(id);setSelectedObject(null);setWall(edge ?? null);if(index!==undefined)setVertex(index)
     setCamera({selection:id,view})
     event.currentTarget.setPointerCapture(event.pointerId)
@@ -154,7 +165,7 @@ export default function FarmAreaEditor({viewMemory,plan,layouts,onChange,areas,r
     if(saved && (contextLoading || nodeContext?.area.id!==area.id)){setMessage(lt ? 'Palaukite, kol bus įkeltas šios Area išdėstymas.' : 'Wait for this Area layout to load.');return}
     const object=newFarmObject(type,map,position,node)
     if(!objectInsideOutline(object,map) || (isWallMountedType(type) && !validOutlineMount(object,map))){setMessage(lt ? 'Objektas netelpa šioje Area. Pakeiskite kontūrą arba pasirinkite mažesnį objektą.' : 'This object does not fit the Area. Adjust the outline or choose a smaller object.');return}
-    setMap({...map,layers:map.layers.map(l=>l.id===object.layerId ? {...l,visible:true} : l),objects:[...map.objects,object]});setSelectedObject({areaId:area.id,id:object.id});setMode('equipment');if(type==='sensor-node')setPanel('object')
+    setMap({...map,layers:map.layers.map(l=>l.id===object.layerId ? {...l,visible:true} : l),objects:[...map.objects,object]});setSelectedObject({areaId:area.id,id:object.id});setMode('equipment');if(type==='sensor-node' && panel!=='nodes')setPanel('object')
   }
   const updateObject=(id:string,patch:Partial<GreenhouseObject>)=>{
     const original=map?.objects.find(o=>o.id===id);if(!original || !map)return
@@ -314,6 +325,7 @@ export default function FarmAreaEditor({viewMemory,plan,layouts,onChange,areas,r
         if(gearDrag.current?.pointerId===event.pointerId){const gear=gearDrag.current;gearDrag.current=null;setAlignmentGuides([]);if(gear.changed)remember(gear.plan,gear.layouts);if(!gear.moved && gear.objects.length>1)setSelectedObject({areaId:gear.areaId,id:gear.object.id});return}
         if(pan.current?.pointerId===event.pointerId){
           if(!pan.current.moved){
+            if(isolated && bounds)setView(centerOnArea(view,bounds))
             setSelectedObject(null);setWall(null);if(panel==='object')setPanel(null)
             const focused=document.activeElement
             if(focused instanceof SVGElement && svg.current?.contains(focused))focused.blur()
@@ -352,7 +364,7 @@ export default function FarmAreaEditor({viewMemory,plan,layouts,onChange,areas,r
     {(message || saveError) && <div className="nfa-canvas-message" role={saveError ? 'alert' : 'status'}><i className="fa-solid fa-circle-info" /><span>{saveError || message}</span>{(!saveError || expanded) && <button type="button" aria-label={lt ? 'Uždaryti pranešimą' : 'Dismiss message'} onClick={()=>saveError ? closeExpanded() : setMessage('')}><i className="fa-solid fa-xmark" /></button>}</div>}
     </div></div>
     {panel && <section className="nfa-drawer" aria-label={panel==='area' ? (lt ? 'Area savybės' : 'Area properties') : panel==='object' ? (lt ? 'Objekto savybės' : 'Object properties') : panel==='equipment' ? (lt ? 'Įrangos biblioteka' : 'Equipment library') : panel==='settings' ? (lt ? 'Plano nustatymai' : 'Plan settings') : panel==='nodes' ? 'Nodes' : (lt ? 'Auginimas' : 'Cultivation')}><header className="nfa-drawer-heading" data-inspector={(panel==='area' && !!area) || (panel==='object' && selectedGear.length===1 && !selectedGear[0].metadata.sensor)}><div><i className={`fa-solid ${panel==='area' ? 'fa-draw-polygon' : panel==='object' ? 'fa-sliders' : panel==='nodes' ? 'fa-microchip' : panel==='equipment' ? 'fa-cubes' : panel==='sections' ? 'fa-table-cells-large' : 'fa-gear'}`} /><strong>{panel==='area' ? area?.name : panel==='object' ? (selectedGear.length>1 ? `${selectedGear.length} ${lt ? 'objektai' : 'objects'}` : selectedGear[0]?.name) : panel==='equipment' ? (lt ? 'Pridėti įrangą' : 'Add equipment') : panel==='nodes' ? 'Nodes' : panel==='sections' ? (lt ? 'Auginimas' : 'Cultivation') : (lt ? 'Plano nustatymai' : 'Plan settings')}</strong>{area && panel!=='settings' && panel!=='area' && <span>{area.name}</span>}</div>{panel==='area' && area && <AreaInspectorTabs section={areaInspectorSection} idPrefix={areaInspectorId} lt={lt} onChange={setAreaInspectorSection} />}{panel==='object' && selectedGear.length===1 && !selectedGear[0].metadata.sensor && <EquipmentInspectorTabs object={selectedGear[0]} inspector={{section:inspectorSection,idPrefix:inspectorId}} lt={lt} onChange={setInspectorSection} />}<button type="button" onClick={closePanel} aria-label={lt ? 'Uždaryti nustatymus' : 'Close panel'}><i className="fa-solid fa-xmark" /></button></header><div className="nfa-drawer-body">
-    {area && map && (panel==='object' || panel==='nodes' || panel==='equipment') ? <FarmEquipmentPanel key={area.id} inspector={panel==='object' && selectedGear.length===1 && !selectedGear[0].metadata.sensor ? {section:inspectorSection,idPrefix:inspectorId} : undefined} tab={panel==='object' ? equipmentTab : panel as 'nodes'|'equipment'|'sections'} map={map} selectedIds={panel==='object' ? selectedIds : []} selectedId={panel==='object' && selectedObject?.areaId===area.id ? selectedObject.id : null} onSelect={id=>{setSelectedObject(id ? {areaId:area.id,id} : null);if(id)setPanel('object');else closePanel();const object=map.objects.find(o=>o.id===id);if(object && (!object.visible || map.layers.some(l=>l.id===object.layerId && !l.visible)))setMap({...map,layers:map.layers.map(l=>l.id===object.layerId ? {...l,visible:true} : l),objects:map.objects.map(o=>o.id===id ? {...o,visible:true} : o)})}} context={nodeContext?.area.id===area.id ? nodeContext : undefined} loading={contextLoading} contextError={contextError} language={lt ? 'lt' : 'en'} onAdd={addObject} onUpdate={updateObject} onLayers={setMap} onAssignSection={onAssignSection} onNodeHeight={onNodeHeight} unassignedNodes={unassignedNodes} inventoryError={inventoryError} onConnectNode={onConnectNode} /> : area && panel==='sections' ? <FarmCultivationPanel key={`${area.id}-${nodeContext?.cultivation?.cropProfile || ''}`} context={nodeContext?.area.id===area.id ? nodeContext : undefined} lt={lt} onProfile={onCultivation} onCreate={onCreateSection} onEdit={onEditGroup} /> : area && bounds && panel==='area' ? <section className="nfa-properties">
+    {area && map && (panel==='object' || panel==='nodes' || panel==='equipment') ? <FarmEquipmentPanel key={area.id} showNodeList={panel==='nodes'} inspector={panel==='object' && selectedGear.length===1 && !selectedGear[0].metadata.sensor ? {section:inspectorSection,idPrefix:inspectorId} : undefined} tab={panel==='object' ? equipmentTab : panel as 'nodes'|'equipment'|'sections'} map={map} selectedIds={panel==='object' ? selectedIds : []} selectedId={(panel==='object' || (panel==='nodes' && selectedGear.length===1 && selectedGear[0].type==='sensor-node')) && selectedObject?.areaId===area.id ? selectedObject.id : null} onSelect={id=>{setSelectedObject(id ? {areaId:area.id,id} : null);if(panel!=='nodes'){if(id)setPanel('object');else closePanel()}const object=map.objects.find(o=>o.id===id);if(object && (!object.visible || map.layers.some(l=>l.id===object.layerId && !l.visible)))setMap({...map,layers:map.layers.map(l=>l.id===object.layerId ? {...l,visible:true} : l),objects:map.objects.map(o=>o.id===id ? {...o,visible:true} : o)})}} context={nodeContext?.area.id===area.id ? nodeContext : undefined} loading={contextLoading} contextError={contextError} language={lt ? 'lt' : 'en'} onAdd={addObject} onUpdate={updateObject} onLayers={setMap} onAssignSection={onAssignSection} onNodeHeight={onNodeHeight} unassignedNodes={unassignedNodes} inventoryError={inventoryError} onConnectNode={onConnectNode} /> : area && panel==='sections' ? <FarmCultivationPanel key={`${area.id}-${nodeContext?.cultivation?.cropProfile || ''}`} context={nodeContext?.area.id===area.id ? nodeContext : undefined} lt={lt} onProfile={onCultivation} onCreate={onCreateSection} onEdit={onEditGroup} /> : area && bounds && panel==='area' ? <section className="nfa-properties">
       <div role="tabpanel" id={`${areaInspectorId}-panel-size`} aria-labelledby={`${areaInspectorId}-tab-size`} hidden={areaInspectorSection!=='size'} tabIndex={0}>
         <div className="nfa-area-fields"><NumberField key={`${area.id}-w-${bounds.maxX-bounds.minX}`} label={lt ? 'Plotis, m' : 'Width, m'} value={bounds.maxX-bounds.minX} min={.1} onCommit={n=>commit(resizeFarmArea(plan,area.id,n,bounds.maxY-bounds.minY))} /><NumberField key={`${area.id}-l-${bounds.maxY-bounds.minY}`} label={lt ? 'Ilgis, m' : 'Length, m'} value={bounds.maxY-bounds.minY} min={.1} onCommit={n=>commit(resizeFarmArea(plan,area.id,bounds.maxX-bounds.minX,n))} /><NumberField key={`${area.id}-h-${area.height}`} label={lt ? 'Aukštis, m' : 'Height, m'} value={area.height} min={.5} max={12} step={.1} onCommit={n=>commit(editFarmArea(plan,area.id,{height:n}))} /><span className="nfa-area-summary">{format(zoneArea(area))} m²</span></div>
       </div>

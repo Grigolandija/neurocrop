@@ -5,6 +5,7 @@ import type { AreaMapContext, AreaMapNode } from '../greenhouse-map/services/are
 
 type Filter = 'area' | 'placed' | 'available' | 'height' | 'unassigned' | 'all'
 type Props = {
+  selectedId: string | null
   map: GreenhouseMap
   context?: AreaMapContext
   loading: boolean
@@ -16,7 +17,7 @@ type Props = {
   onConnect: (devEui: string, sectionId: string) => Promise<AreaMapNode>
 }
 
-export default function FarmNodePicker({ map, context, loading, lt, unassignedNodes, inventoryError, onSelect, onAdd, onConnect }: Props) {
+export default function FarmNodePicker({ selectedId, map, context, loading, lt, unassignedNodes, inventoryError, onSelect, onAdd, onConnect }: Props) {
   const [query, setQuery] = useState(''), [filter, setFilter] = useState<Filter>('area')
   const [connect, setConnect] = useState(''), [section, setSection] = useState('')
   const [busy, setBusy] = useState(false), [error, setError] = useState('')
@@ -55,7 +56,7 @@ export default function FarmNodePicker({ map, context, loading, lt, unassignedNo
       const action = row.state === 'placed' ? (lt ? 'Keisti vietą ir aukštį' : 'Edit position and height') : row.state === 'available' ? (lt ? 'Pridėti į brėžinį' : 'Place in drawing') : (lt ? 'Priskirti šiai Area' : 'Assign to this Area')
       const height = row.node?.installationHeightM
       const detail = row.state === 'placed' ? `${lt ? 'Plane' : 'In plan'} · ${height == null ? (lt ? 'Be aukščio' : 'No height') : `${height} m`}` : row.state === 'available' ? (lt ? 'Pridėti' : 'Place') : (lt ? 'Priskirti' : 'Assign')
-      return <button type="button" key={row.key} disabled={busy || (row.state === 'unassigned' && !context?.cultivation)} aria-label={`${row.name} — ${action}`} title={`${row.name} · ${row.node?.devEui || ''} · ${action}`} onClick={() => {
+      return <button type="button" key={row.key} aria-pressed={row.state === 'placed' ? row.objectId === selectedId : undefined} disabled={busy || (row.state === 'unassigned' && !context?.cultivation)} aria-label={`${row.name} — ${action}`} title={`${row.name} · ${row.node?.devEui || ''} · ${action}`} onClick={() => {
         if (row.state === 'placed') onSelect(row.objectId)
         else if (row.state === 'available') onAdd(row.node as AreaMapNode)
         else { setConnect(row.node!.devEui!); setError('') }
