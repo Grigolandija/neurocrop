@@ -255,7 +255,9 @@ test('Readings and Trends use API-backed measurement data', async ({ page }) => 
 
   await navigation(page, 'history').click()
   await expect(page.locator('.nc-trends-page')).toBeVisible()
-  await expect(page.locator('.nc-trends-context select')).toHaveCount(2)
+  await expect(page.getByRole('combobox', { name: 'Select Area', exact: true })).toBeVisible()
+  await expect(page.getByRole('combobox', { name: 'Select Area or group', exact: true })).toBeVisible()
+  await expect(page.getByRole('combobox', { name: 'Node charts', exact: true })).toBeEnabled()
   await expect(page.locator('.nc-trends-chart-card')).toBeVisible()
   await page.getByRole('button', { name: '7d', exact: true }).click()
   await page.reload()
