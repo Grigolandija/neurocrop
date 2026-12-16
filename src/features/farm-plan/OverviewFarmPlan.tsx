@@ -1,17 +1,20 @@
 import { useEffect, useMemo, useRef, useState, type ReactNode } from 'react'
-import { useLocation, useNavigate } from 'react-router'
+import { Link, useLocation, useNavigate } from 'react-router'
 import { useInterfaceLanguage } from '../../i18n'
 import type { FloorHeatmap, FloorHeatmapListener } from '../greenhouse-map/components/GreenhouseCanvas'
 import { METRICS, type MetricKey } from '../greenhouse-map/model'
 import { scaleGradient } from '../greenhouse-map/heatmap/heatmapColorScale'
 import type { AreaMapContext } from '../greenhouse-map/services/areaMapRepository'
 import { livingMap } from '../living-greenhouse/livingData'
-import { editableFarmPlan, farmPlanRepository, type FarmPlanContext } from './farmPlanData'
+import type { RoomClimateControls } from '../readings/ReadingsClimateMap'
+import { farmPlanRepository, type FarmPlanContext } from './farmPlanData'
 import { summarizeFarmArea } from './farmMonitoringData'
 import { loadFarmMonitoring } from './farmMonitoringRepository'
+import { savedAreaPositions } from '../greenhouse-map/savedAreaPositions'
 import { buildFarmHeatmap } from './farmHeatmap'
 import FarmPlanScene from './FarmPlanScene'
 import FarmAreaSummary from './FarmAreaSummary'
+import { lazyPlanLayer } from './lazyPlanLayer'
 import { farmViewKey, type FarmSceneMemory } from './farmViewMemory'
 import './farm-plan.css'
 import './farm-monitoring.css'
@@ -23,7 +26,7 @@ type Props = {
   refreshToken: number
   enabled?: boolean
   onAreaSelect: (id: string) => void
-  renderMap: (navigation?: ReactNode, only2D?: boolean, onFloorHeatmap?: FloorHeatmapListener) => ReactNode
+  renderMap: (navigation?: ReactNode, only2D?: boolean, onFloorHeatmap?: FloorHeatmapListener, cameraScope?: string, roomControls?: RoomClimateControls) => ReactNode
   metric: MetricKey
   onMetricChange: (metric: MetricKey) => void
   signalReady?: boolean
@@ -51,7 +54,7 @@ export default function OverviewFarmPlan(props: Props) {
   useEffect(() => {
     if (!enabled) return
     let active = true
-    farmPlanRepository.load().then(value => { editableFarmPlan(value.plan); if (active) { setContext(value); setError('') } }).catch(() => { if (active) setError(lt ? 'Bendro plano įkelti nepavyko.' : 'The farm plan could not be loaded.') })
+    farmPlanRepository.load().then(value => { if (active) { setContext(value); setError('') } }).catch(() => { if (active) setError(lt ? 'Bendro plano įkelti nepavyko.' : 'The farm plan could not be loaded.') })
     return () => { active = false }
     // Loads follow refreshes; a language change must not replace the current camera or view.
     // eslint-disable-next-line react-hooks/exhaustive-deps
@@ -59,14 +62,16 @@ export default function OverviewFarmPlan(props: Props) {
   if (enabled && !context && !error) {
     return <div className="nc-climate-map-state" role="status" aria-busy="true">{lt ? 'Kraunamas planas…' : 'Loading plan…'}</div>
   }
-  const farmArea = new URLSearchParams(location.search).get('farmArea') || ''
-  return <OverviewMapView key={JSON.stringify([enabled && context?.draftScope, farmArea])} {...props}
-    context={enabled ? context : null} error={error} retry={retry} onRetry={() => setRetry(value => value + 1)} farmArea={farmArea} />
+  const params = new URLSearchParams(location.search)
+  const farmArea = params.get('farmArea') || ''
+  const openHeatmap = params.get('heatmap') === '1'
+  return <OverviewMapView key={JSON.stringify([enabled && context?.draftScope, farmArea, openHeatmap])} {...props}
+    context={enabled ? context : null} error={error} retry={retry} onRetry={() => setRetry(value => value + 1)} farmArea={farmArea} openHeatmap={openHeatmap} />
 }
 
 function OverviewMapView({ areaStatus, areaId, areaOptions, refreshToken, onAreaSelect, enabled = true, renderMap, metric, onMetricChange, signalReady = true,
-  context, error, retry, onRetry, farmArea,
-}: Props & {context: FarmPlanContext | null; error: string; retry: number; onRetry: () => void; farmArea: string}) {
+  context, error, retry, onRetry, farmArea, openHeatmap,
+}: Props & {context: FarmPlanContext | null; error: string; retry: number; onRetry: () => void; farmArea: string; openHeatmap: boolean}) {
   const { language } = useInterfaceLanguage(), lt = language === 'lt', navigate = useNavigate()
   const storageKey = context?.draftScope ? 'neurocrop.overview.map.v1:' + context.draftScope : ''
   const [saved] = useState(() => readPreference(storageKey))
@@ -74,14 +79,15 @@ function OverviewMapView({ areaStatus, areaId, areaOptions, refreshToken, onArea
   const savedArea = areaOptions.some(option => option.id === saved?.areaId) ? saved?.areaId : ''
   const restoreArea = useRef(linkedArea || savedArea || '')
   const [view, setView] = useState<ViewMode>(() => {
-    if (linkedArea) return 'focus'
+    if (linkedArea) return openHeatmap ? 'floor' : 'focus'
     if (saved?.mode === 'heatmap') return savedArea && saved.focused ? 'floor' : 'heatmap'
     return savedArea && saved?.focused ? 'focus' : 'farm'
   })
   const [floorHeatmap, setFloorHeatmap] = useState<FloorHeatmap | null>()
+  const [historyHost, setHistoryHost] = useState<HTMLDivElement | null>(null)
   const [monitoring, setMonitoring] = useState<Monitoring | null>(null), [now, setNow] = useState(() => Date.now())
   const [cameraMemory] = useState<FarmSceneMemory>(() => new Map())
-  const plan = useMemo(() => context ? editableFarmPlan(context.plan) : null, [context])
+  const plan = context?.plan
   const hasFarm = Boolean(context?.revision && plan?.areas.length)
   const showHeatmap = !hasFarm
   const farmHeatmapActive = hasFarm && view === 'heatmap'
@@ -120,12 +126,21 @@ function OverviewMapView({ areaStatus, areaId, areaOptions, refreshToken, onArea
   const maps = useMemo(() => Object.fromEntries((context?.layouts || []).map(layout => {
     const live = activeMonitoring?.contexts[layout.areaId]
     const source = live?.map || layout.map
-    return [layout.areaId, live ? livingMap({ ...live, map: source, mapEnabled: true }, null, null) || source : source]
+    return [layout.areaId, live && !activeMonitoring?.failed.includes(layout.areaId)
+      ? livingMap({ ...live, map: source, mapEnabled: true }, null, null)!
+      : savedAreaPositions(source, [], layout.areaId).map]
   })), [context, activeMonitoring])
   const focused = view === 'focus' || view === 'floor' ? plan?.areas.find(area => area.id === areaId) : undefined
-  const farmHeatmap = useMemo(() => farmHeatmapActive && plan
+  const focusedContext = focused && activeMonitoring?.contexts[focused.id]
+  const focusedMap = focused && (focusedContext?.map || context?.layouts?.find(layout => layout.areaId === focused.id)?.map)
+  const unplacedIds = new Set(focused && focusedContext && focusedMap
+    ? savedAreaPositions(focusedMap, focusedContext.nodes, focused.id).unplacedNodes.flatMap(node => node.devEui?.trim().toLowerCase() || [])
+    : [])
+  // Keep the last atlas across layer toggles. Each monitoring refresh, metric or freshness tick gets its own inputs.
+  const getFarmHeatmap = useMemo(() => lazyPlanLayer(() => plan
     ? buildFarmHeatmap(plan, context?.layouts || [], activeMonitoring?.contexts || {}, activeMonitoring?.failed || [], metric, now, lt ? 'lt' : 'en')
-    : null, [farmHeatmapActive, plan, context, activeMonitoring, metric, now, lt])
+    : null), [plan, context, activeMonitoring, metric, now, lt])
+  const farmHeatmap = farmHeatmapActive ? getFarmHeatmap() : null
   function choose(id: string) {
     if (!focused) returnToFarmHeatmap.current = farmHeatmapActive
     setFloorHeatmap(undefined)
@@ -167,7 +182,7 @@ function OverviewMapView({ areaStatus, areaId, areaOptions, refreshToken, onArea
       </label>}
     </div>}
     {error && <div className="nc-farm-overview-error" role="status">{error}<button type="button" onClick={onRetry}>{lt ? 'Bandyti dar kartą' : 'Retry'}</button></div>}
-    {showHeatmap ? <div className="nc-farm-detail-map">{renderMap(undefined, false) || <>
+    {showHeatmap ? <div className="nc-farm-detail-map">{renderMap(undefined, false, undefined, context?.draftScope) || <>
       <div className="nc-farm-help" data-overview-heatmap-settled="true">{lt ? 'Pasirinkta zona neturi paruošto žemėlapio.' : 'The map is not configured for this Area.'}</div>
     </>}</div> : context && plan && <>
       <header className="nc-farm-monitor-toolbar">
@@ -185,6 +200,7 @@ function OverviewMapView({ areaStatus, areaId, areaOptions, refreshToken, onArea
           {(focused || farmHeatmapActive) && <select aria-label={lt ? 'Palyginimo parametras' : 'Comparison metric'} value={metric} onChange={event => onMetricChange(event.target.value as MetricKey)}>
             {(Object.keys(METRICS) as MetricKey[]).map(value => <option key={value} value={value}>{lt ? METRICS[value].labelLt : METRICS[value].label}</option>)}
           </select>}
+          {focused && <div className="nfm-map-history-slot" ref={setHistoryHost} />}
           <select aria-label={lt ? 'Pasirinkti zoną peržiūrai' : 'Choose an Area to inspect'} value={focused?.id || ''} onChange={event => event.target.value ? choose(event.target.value) : back()}>
             <option value="">{lt ? 'Visos zonos' : 'All Areas'}</option>
             {plan.areas.map(area => <option key={area.id} value={area.id}>{area.name}</option>)}
@@ -193,12 +209,16 @@ function OverviewMapView({ areaStatus, areaId, areaOptions, refreshToken, onArea
         </div>
       </header>
       <div className="nc-farm-monitor-body" data-focused={!!focused}>
-        <FarmPlanScene farmHeatmap={farmHeatmap} floorMode={farmHeatmapActive || (!!focused && view === 'floor')} floorHeatmap={view === 'floor' ? floorHeatmap : null} key={farmViewKey(focused?.id)} cameraMemory={cameraMemory} isolatedAreaId={focused?.id} plan={plan} maps={maps} areas={context.areas} onAreaSelect={focused ? undefined : choose} selectedAreaId={focused?.id || null} comparison={comparisons} monitoringActive={signalReady} />
-        {focused && <FarmAreaSummary key={focused.id} name={focused.name} summary={comparisons[focused.id]} metric={metric} refreshToken={refreshToken + retry} lt={lt} targetsUnavailable={activeMonitoring?.targetsUnavailable || false} onClose={back} onRetry={onRetry} floorActive={view === 'floor'} onMap={() => setView(view === 'floor' ? 'focus' : 'floor')}>
-          <div className="nfm-floor-controls" hidden={view !== 'floor'}>
-            {renderMap(undefined, true, setFloorHeatmap) || <p className="nfm-floor-notice" role="status">{lt ? 'Ši patalpa neturi paruošto šilumos žemėlapio.' : 'No heatmap is configured for this room.'}</p>}
-          </div>
-        </FarmAreaSummary>}
+        <div className="nfm-map-column">
+          <FarmPlanScene farmHeatmap={farmHeatmap} floorMode={farmHeatmapActive || (!!focused && view === 'floor')} floorHeatmap={view === 'floor' ? floorHeatmap : null} key={farmViewKey(focused?.id)} cameraMemory={cameraMemory} cameraScope={context.draftScope} isolatedAreaId={focused?.id} plan={plan} maps={maps} areas={context.areas} onAreaSelect={focused ? undefined : choose} selectedAreaId={focused?.id || null} comparison={comparisons} monitoringActive={signalReady} />
+          {focused && <div key={focused.id} className="nfm-floor-controls" hidden={view !== 'floor'}>
+            {renderMap(undefined, true, setFloorHeatmap, context.draftScope, {
+              historyHost, active: view === 'floor', open: () => setView('floor'),
+            }) || <p className="nfm-floor-notice" role="status">{lt ? 'Ši patalpa neturi paruošto šilumos žemėlapio.' : 'No heatmap is configured for this room.'}</p>}
+          </div>}
+        </div>
+        {focused && <FarmAreaSummary key={focused.id} name={focused.name} summary={comparisons[focused.id]} metric={metric} refreshToken={refreshToken + retry} lt={lt} targetsUnavailable={activeMonitoring?.targetsUnavailable || false} onClose={back} onRetry={onRetry} unplacedIds={unplacedIds}
+          placeSensor={context.permissions.canEdit ? id => <Link to={'/farm-plan?' + new URLSearchParams({area: focused.id, nodes: '1', node: id})}>{lt ? 'Pažymėti' : 'Place on plan'}</Link> : undefined} />}
         {farmHeatmapActive && <div className="nfm-farm-legend" role="group" aria-label={lt ? 'Viso ūkio šilumos žemėlapio skalė' : 'Whole farm heatmap scale'}>
           <strong>{metricLabel}</strong>
           {range ? <>

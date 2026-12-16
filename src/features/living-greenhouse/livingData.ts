@@ -1,4 +1,5 @@
 import { objectInsideOutline } from '../../../backend/area-map-outline.js'
+import { savedAreaPositions } from '../greenhouse-map/savedAreaPositions'
 import { createDemoMap } from '../greenhouse-map/demo'
 import { getMetricMeasurementTime, getMetricMeasurementValue } from '../greenhouse-map/heatmap/heatmapMetrics'
 import { METRICS, type GreenhouseMap, type GreenhouseObject, type MetricKey } from '../greenhouse-map/model'
@@ -17,7 +18,7 @@ export function livingMap(context: AreaMapContext, history: AreaMapHistory | nul
   const layout = frame ? history?.layouts.find(l => l.source === 'recorded' && Date.parse(l.validFrom) <= at && (!l.validTo || at < Date.parse(l.validTo))) : null
   if (index !== null && (!frame || !layout)) return null
   if(frame && layout?.validTo && Date.parse(layout.validTo)<at+(history?.stepMinutes || 0)*60000)return null
-  const source = frame ? layout!.map : context.map
+  const source = frame ? layout!.map : context.map && savedAreaPositions(context.map, context.nodes, context.area.id).map
   if (!source) return null
   const live = new Map(context.nodes.map(n => [n.devEui?.toLowerCase(), n]))
   const recorded = new Map(frame?.nodes.map(n => [n.devEui.toLowerCase(), n]))
@@ -76,7 +77,7 @@ export function livingDemo(): { context: AreaMapContext; history: AreaMapHistory
   nodes.forEach((n,i)=>{
     n.id=`demo-node-${i+1}`;n.xM=positions[i%3][0];n.yM=positions[i%3][1];n.name=`NSN-DEMO-0${i+1}`
     const height=i<3 ? 1.2 : 2.8
-    n.metadata.sensor={...n.metadata.sensor!,devEui:`70b3d57ed006a10${i+1}`,displayName:n.name,sectionId:'demo-section',installationHeightM:height,
+    n.metadata.sensor={...n.metadata.sensor!,devEui:`70b3d57ed006a10${i+1}`,displayName:n.name,areaId:map.areaId,sectionId:'demo-section',installationHeightM:height,
       measurementHeightsM:Object.fromEntries(livingMetrics.map(m=>[m,height]))}
   })
   map.objects = [rack(0, 1.3, 1.2), rack(1, 11.3, 1.2), rack(2, 1.3, 5.1), rack(3, 11.3, 5.1), rack(4, 1.3, 9), rack(5, 11.3, 9),

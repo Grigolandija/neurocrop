@@ -255,7 +255,9 @@ test('Readings and Trends use API-backed measurement data', async ({ page }) => 
 
   await navigation(page, 'history').click()
   await expect(page.locator('.nc-trends-page')).toBeVisible()
-  await expect(page.locator('.nc-trends-context select')).toHaveCount(2)
+  await expect(page.getByRole('combobox', { name: 'Select Area', exact: true })).toBeVisible()
+  await expect(page.getByRole('combobox', { name: 'Select Area or group', exact: true })).toBeVisible()
+  await expect(page.getByRole('combobox', { name: 'Node charts', exact: true })).toBeEnabled()
   await expect(page.locator('.nc-trends-chart-card')).toBeVisible()
   await page.getByRole('button', { name: '7d', exact: true }).click()
   await page.reload()
@@ -269,19 +271,23 @@ test('Trends displayed data closes outside and can hide the Section aggregate', 
   await expect(page.locator('.nc-trends-page')).toBeVisible()
 
   const displayedData = page.locator('.nc-trends-node-select')
-  await displayedData.locator('summary').click()
+  await displayedData.locator(':scope > summary').click()
   await expect(displayedData).toHaveAttribute('open', '')
+  const filters = await page.locator('.nc-trends-context').boundingBox()
+  const menu = await displayedData.locator('.nc-trends-node-menu').boundingBox()
+  expect(menu?.x).toBeGreaterThanOrEqual(filters!.x)
+  expect(menu!.x + menu!.width).toBeLessThanOrEqual(filters!.x + filters!.width)
   await page.locator('.nc-trends-head h1').click()
   await expect(displayedData).not.toHaveAttribute('open', '')
 
-  await displayedData.locator('summary').click()
+  await displayedData.locator(':scope > summary').click()
   const firstNode = displayedData.locator('.nc-trends-node-options > label:not(.nc-trends-node-base) input[type="checkbox"]').first()
   await firstNode.check()
   const sectionAggregate = displayedData.locator('.nc-trends-node-base input[type="checkbox"]')
   await expect(sectionAggregate).toBeEnabled()
   await sectionAggregate.uncheck()
   await expect(sectionAggregate).not.toBeChecked()
-  await expect(displayedData.locator('summary strong')).not.toContainText('Section +')
+  await expect(displayedData.locator(':scope > summary strong')).toContainText('Sensors · 1')
 })
 
 test('crop profile editor always exposes editable target ranges', async ({ page }) => {

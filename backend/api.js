@@ -2527,13 +2527,9 @@ async function buildLatestReadings(requestedSectionId, organizationId, timing = 
 
     const observations = Object.fromEntries(
       Object.entries(sourcesByMetric).map(([metric, sources]) => {
-        const isIntegratedAirMetric = metric === 'airTemp' || metric === 'humidity' || metric === 'vpd';
-        const semanticallyIncludedSources = isIntegratedAirMetric
-          ? sources.filter((source) => (
-            source.measurementContext.spatialScope === 'representative'
-            || source.measurementContext.useForSectionScore === true
-          ))
-          : sources;
+        const semanticallyIncludedSources = sources.filter((source) =>
+          includesMeasurementInSection(metric, source.measurementContext)
+        );
         // Keep each Node's last-known value in `nodes`, but do not let an
         // offline/stale device distort what is presented as the current
         // Section average. Delayed uplinks remain usable within the same
@@ -2706,13 +2702,18 @@ function historyQueryParams(devEuis, from, to, scope) {
   return [devEuis, from, to, scope.contextIds, scope.legacyDevEuis];
 }
 
+function includesMeasurementInSection(metric, context) {
+  if (metric === 'batteryLevel') return true;
+  if (context.spatialScope === 'point' && context.targetType === 'incubator') return false;
+  return !['airTemp', 'humidity', 'vpd'].includes(metric)
+    || context.spatialScope === 'representative'
+    || context.useForSectionScore === true;
+}
+
 function aggregateHistoryDevEuis(scope, metric) {
-  const representativeOnly = metric === 'airTemp' || metric === 'humidity' || metric === 'vpd';
-  if (!representativeOnly) return scope.allDevEuis;
-  return scope.allDevEuis.filter((devEui) => {
-    const context = publicMeasurementContextForMetric(scope.contexts.get(devEui), metric);
-    return context.spatialScope === 'representative' || context.useForSectionScore === true;
-  });
+  return scope.allDevEuis.filter((devEui) => includesMeasurementInSection(
+    metric, publicMeasurementContextForMetric(scope.contexts.get(devEui), metric)
+  ));
 }
 
 const VPD_SQL_EXPRESSION = `ROUND((
@@ -2724,6 +2725,43 @@ const VPD_SQL_EXPRESSION = `ROUND((
 function validVpdSqlCondition() {
   return `temperature BETWEEN -80 AND 80 AND humidity BETWEEN 0 AND 100`;
 }
+
+app.get('/history/node-metrics', requireAuth, async (req, res) => {
+  try {
+    const organizationId = getOrganizationId(req);
+    const section = await getSectionById(req.query.sectionId, organizationId);
+    if (!section) return res.status(404).json({ error: { code: 'NOT_FOUND', message: 'Unknown sectionId' } });
+
+    const devEuis = [...new Set(String(req.query.devEuis || '').split(',').map(normalizeDevEui))];
+    const from = new Date(String(req.query.from || ''));
+    const to = new Date(String(req.query.to || ''));
+    const duration = to.getTime() - from.getTime();
+    if (devEuis.length > 5 || devEuis.some(id => !/^[0-9a-f]{16}$/.test(id))
+      || !(duration > 0 && duration <= 31 * 86400000)) {
+      return res.status(400).json({ error: { code: 'VALIDATION_ERROR', message: 'Select up to five Nodes and a range of up to 31 days' } });
+    }
+
+    const scope = await getSectionHistoryScope(section.id, organizationId);
+    if (devEuis.some(id => !scope.allDevEuis.includes(id))) {
+      return res.status(404).json({ error: { code: 'NOT_FOUND', message: 'Node is not assigned to this section' } });
+    }
+    const conditions = [
+      ...Object.entries(METRIC_TO_COLUMN).map(([metric, column]) =>
+        [metric, `${column} IS NOT NULL AND ${historyPresenceCondition(metric)}`]),
+      ['vpd', `${validVpdSqlCondition()} AND ${historicalSensorPresenceCondition('sht45')}`]
+    ];
+    const { rows: [availability] } = await query(
+      `SELECT ${conditions.map(([metric, condition]) => `bool_or(${condition}) AS "${metric}"`).join(', ')}
+       FROM measurements
+       WHERE dev_eui = ANY($1) AND time BETWEEN $2 AND $3 AND ${HISTORY_SECTION_FILTER}`,
+      historyQueryParams(devEuis, from, to, scope)
+    );
+    res.json({ metrics: conditions.map(([metric]) => metric).filter(metric => availability?.[metric] === true) });
+  } catch (e) {
+    console.error('[api] /history/node-metrics:', e.message);
+    res.status(500).json({ error: { code: 'DB_ERROR', message: e.message } });
+  }
+});
 
 async function addMeasuredMaximum(points, devEuis, metric, from, to, stepMinutes, historyScope) {
   if (!points.length) return points;

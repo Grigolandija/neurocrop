@@ -1316,3 +1316,5 @@
   .designer-app .node-register-empty { padding: 20px 19px 22px; }
 }
 .nc-node-list .nc-node-area-select { width: 100%; max-width: 13rem; min-width: 6rem; padding: .35rem .45rem; font: inherit; color: inherit; border: 1px solid var(--border, #d6ddd8); border-radius: .4rem; background: white; cursor: pointer; }
+.nc-node-move-notice a { margin-inline-start: .5rem; color: inherit; font-weight: 600; text-decoration: underline; text-underline-offset: .15em; }
+.nc-node-move-notice a i { margin-inline-start: .25rem; }

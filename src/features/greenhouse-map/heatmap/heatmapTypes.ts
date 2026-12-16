@@ -1,5 +1,3 @@
-import type { MetricKey } from '../model'
-
 export type MeasurementPoint = {
   id?: string
   name?: string
@@ -28,4 +26,3 @@ export type HeatmapGrid = {
   sensorCount: number
   dataCellCount: number
 }
-export type MetricScale = { metric: MetricKey; min: number; max: number }

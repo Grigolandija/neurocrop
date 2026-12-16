@@ -1,6 +1,25 @@
 import type { AreaMapNode } from '../greenhouse-map/services/areaMapRepository'
 import type { FarmMaps } from './farmLayoutData'
 
+export function farmNodeAreas(payload: unknown): ReadonlyMap<string, string> | null {
+  const rows = (payload as { nodes?: Array<{ devEui?: string; areaId?: string }> } | null)?.nodes
+  if (!Array.isArray(rows)) return null
+  return new Map(rows.flatMap(node => typeof node.devEui === 'string'
+    ? [[node.devEui.toLowerCase(), node.areaId || ''] as const]
+    : []))
+}
+
+export function farmVisibleNodeMaps(maps: FarmMaps, nodeAreas: ReadonlyMap<string, string> | null): FarmMaps {
+  if (!nodeAreas) return maps
+  return Object.fromEntries(Object.entries(maps).map(([areaId, map]) => [
+    areaId,
+    { ...map, objects: map.objects.filter(object => {
+      const devEui = object.metadata.sensor?.devEui?.toLowerCase()
+      return object.type !== 'sensor-node' || !devEui || nodeAreas.get(devEui) === areaId
+    }) },
+  ]))
+}
+
 // Only unassigned hardware is offered here; another Area's Nodes are never moved implicitly.
 export function unassignedFarmNodes(payload: unknown): AreaMapNode[] {
   const rows = (payload as { nodes?: Array<Record<string, unknown>> } | null)?.nodes

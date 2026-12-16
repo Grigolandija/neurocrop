@@ -1,6 +1,9 @@
 // Copy introduced by the React workspaces after the original interface glossary.
 export const additionalLtTranslations: Readonly<Record<string, string>> = Object.freeze({
   'Change area': 'Keisti zoną',
+  'Location updated': 'Jutiklio vieta atnaujinta',
+  'Place on plan': 'Pažymėti plane',
+  'The active farm is changing. Wait for the workspace to refresh and try again.': 'Keičiamas aktyvus ūkis. Palaukite, kol puslapis atsinaujins, ir bandykite dar kartą.',
   'Could not change the node area.': 'Nepavyko pakeisti jutiklio zonos.',
   'Table settings': 'Lentelės nustatymai',
   'Only deviations': 'Tik nukrypimai',

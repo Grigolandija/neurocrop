@@ -1,6 +1,6 @@
-export type AreaInspectorSection = 'size' | 'position' | 'cultivation' | 'settings'
+export type AreaInspectorSection = 'size' | 'position' | 'settings'
 
-const sections: AreaInspectorSection[] = ['size', 'position', 'cultivation', 'settings']
+const sections: AreaInspectorSection[] = ['size', 'position', 'settings']
 
 export default function AreaInspectorTabs({ section, idPrefix, lt, onChange }: {
   section: AreaInspectorSection
@@ -11,11 +11,10 @@ export default function AreaInspectorTabs({ section, idPrefix, lt, onChange }: {
   const labels = {
     size: lt ? 'Matmenys' : 'Dimensions',
     position: lt ? 'Padėtis' : 'Position',
-    cultivation: lt ? 'Auginimas' : 'Cultivation',
     settings: lt ? 'Nustatymai' : 'Settings',
   }
 
-  return <nav className="gh-inspector-tabs" role="tablist" aria-label={lt ? 'Area savybės' : 'Area properties'}>
+  return <nav className="gh-inspector-tabs" role="tablist" aria-label={lt ? 'Zonos savybės' : 'Area properties'}>
     {sections.map((item, index) => <button
       type="button" role="tab" key={item}
       id={`${idPrefix}-tab-${item}`} aria-controls={`${idPrefix}-panel-${item}`}

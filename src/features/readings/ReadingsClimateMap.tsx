@@ -1,6 +1,7 @@
 import { translateInterfaceText as tx } from '../../i18n'
 import { lazy, Suspense, useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from 'react'
 import { useNavigate } from 'react-router'
+import { createPortal } from 'react-dom'
 import { getMetricIdByHeatmapKey } from '../../domain/metricRegistry'
 import { useInterfaceLanguage } from '../../i18n'
 import GreenhouseCanvas, { type FloorHeatmapListener } from '../greenhouse-map/components/GreenhouseCanvas'
@@ -13,6 +14,8 @@ import {
   type AreaMapHistory,
 } from '../greenhouse-map/services/areaMapRepository'
 import { historyFrameEndIso, latestCompletedHistoryFrameIndex } from '../greenhouse-map/services/historyFrameSelection'
+import { savedAreaPositions } from '../greenhouse-map/savedAreaPositions'
+import { heatmapViewportKey } from '../greenhouse-map/heatmapViewport'
 import { prepareReadOnlyClimateMap } from './prepareReadOnlyClimateMap'
 import '../../styles/climate-map.css'
 
@@ -23,6 +26,8 @@ const soilEcDepthStorageKey = 'neurocrop-soil-ec-depth-cm-v1'
 const colorModeStorageKey = 'neurocrop-climate-map-color-mode-v1'
 type ClimateTimeMode = 'live' | 'history'
 
+export type RoomClimateControls = { historyHost: HTMLElement | null; active: boolean; open: () => void }
+
 type Props = {
   areaId: string
   refreshToken: number
@@ -30,11 +35,13 @@ type Props = {
   areaNavigation?: ReactNode
   onFloorHeatmap?: FloorHeatmapListener
   only2D?: boolean
+  cameraScope?: string
   metric?: MetricKey
   onMetricChange?: (metric: MetricKey) => void
+  roomControls?: RoomClimateControls
 }
 
-export default function ReadingsClimateMap({ areaId, refreshToken, presentation = 'readings', areaNavigation, only2D = false, metric: controlledMetric, onMetricChange, onFloorHeatmap }: Props) {
+export default function ReadingsClimateMap({ areaId, refreshToken, presentation = 'readings', areaNavigation, only2D = false, metric: controlledMetric, onMetricChange, onFloorHeatmap, cameraScope, roomControls }: Props) {
   const navigate = useNavigate()
   const { language } = useInterfaceLanguage()
   const lithuanian = language === 'lt'
@@ -100,28 +107,24 @@ export default function ReadingsClimateMap({ areaId, refreshToken, presentation 
       }
       setError('')
     })
-    Promise.allSettled([
-      areaMapRepository.load(areaId),
-      areaMapRepository.loadHistory(areaId),
-    ])
-      .then(([contextResult, historyResult]) => {
+    areaMapRepository.loadHistory(areaId).then(next => {
+      if (cancelled) return
+      setHistory(next)
+      setHistoryIndex(latestCompletedHistoryFrameIndex(next))
+      setHistoryError(next.frames.some(frame => frame.nodes.length) ? '' : 'No historical climate measurements are available in the last 24 hours.')
+    }).catch(reason => {
+      if (cancelled) return
+      setHistory(null)
+      setTimeMode('live')
+      setHistoryError(reason instanceof Error ? reason.message : 'Historical climate data could not be loaded.')
+    })
+    areaMapRepository.load(areaId)
+      .then(next => {
         if (cancelled) return
-        if (contextResult.status === 'rejected') throw contextResult.reason
-        const next = contextResult.value
         if (!hasCurrentArea) {
           const savedMetric = next.map?.heatmapSettings.metric
           setOwnMetric(savedMetric && Object.hasOwn(METRICS, savedMetric) ? savedMetric : 'air-temperature')
           setTimeMode('live')
-        }
-        if (historyResult.status === 'fulfilled') {
-          setHistory(historyResult.value)
-          setHistoryIndex(latestCompletedHistoryFrameIndex(historyResult.value))
-          setHistoryError(historyResult.value.frames.some((frame) => frame.nodes.length)
-            ? ''
-            : 'No historical climate measurements are available in the last 24 hours.')
-        } else {
-          setHistory(null)
-          setHistoryError(historyResult.reason instanceof Error ? historyResult.reason.message : 'Historical climate data could not be loaded.')
         }
         contextRef.current = next
         setObservedNow(Date.now())
@@ -253,6 +256,8 @@ export default function ReadingsClimateMap({ areaId, refreshToken, presentation 
   }
 
   const map = useMemo(() => displayedContext ? prepareReadOnlyClimateMap(displayedContext, selectedMetric) : null, [displayedContext, selectedMetric])
+  const unplaced = useMemo(() => timeMode === 'live' && context && map
+    ? savedAreaPositions(map, context.nodes, context.area.id).unplacedNodes : [], [timeMode, context, map])
   const validSensorObjects = map?.objects.filter((object) => {
     const sensor = object.metadata.sensor
     if (!sensor || sensor.status === 'offline' || sensor.status === 'stale') return false
@@ -315,6 +320,15 @@ export default function ReadingsClimateMap({ areaId, refreshToken, presentation 
   }
   const stepHistory = (direction: -1 | 1) => setHistoryIndex((current) =>
     Math.max(0, Math.min((history?.frames.length ?? 1) - 1, current + direction)))
+  const historyVisible = timeMode === 'history' && (!roomControls || roomControls.active)
+  const historyButton = <button type="button" className={roomControls ? 'nc-farm-history-action' : 'nc-climate-history-toggle'}
+    aria-pressed={historyVisible} disabled={!historyAvailable} title={historyError || undefined}
+    onClick={() => {
+      selectTimeMode(historyVisible ? 'live' : 'history')
+      if (!historyVisible) roomControls?.open()
+    }}><i className={`fa-solid ${historyVisible ? 'fa-xmark' : 'fa-clock-rotate-left'}`} aria-hidden="true" />
+    {historyVisible ? lithuanian ? 'Grįžti į dabar' : 'Back to live'
+      : roomControls ? lithuanian ? 'Žemėlapio istorija' : 'Map history' : lithuanian ? 'Istorija' : 'History'}</button>
 
   return <section className={`nc-live-climate-map ${overviewPresentation ? 'nc-overview-presentation' : ''}`} data-overview-heatmap-settled={overviewPresentation && canvasReady ? 'true' : undefined} aria-label={`${context.area.name} live climate map`}>
     <header className="nc-climate-toolbar">
@@ -326,7 +340,7 @@ export default function ReadingsClimateMap({ areaId, refreshToken, presentation 
           <button type="button" className={mapView === '2d' ? 'active' : ''} aria-pressed={mapView === '2d'} onClick={() => setMapView('2d')}>2D</button>
           <button type="button" className={mapView === '3d' ? 'active' : ''} aria-pressed={mapView === '3d'} onClick={() => { setObservedNow(Date.now()); setMapView('3d') }}>3D</button>
         </div>}
-        <button type="button" className="nc-climate-history-toggle" aria-pressed={timeMode === 'history'} disabled={!historyAvailable} title={historyError || undefined} onClick={() => selectTimeMode(timeMode === 'history' ? 'live' : 'history')}><i className={`fa-solid ${timeMode === 'history' ? 'fa-xmark' : 'fa-clock-rotate-left'}`} />{timeMode === 'history' ? lithuanian ? 'Grįžti į dabar' : 'Back to live' : lithuanian ? 'Istorija' : 'History'}</button>
+        {roomControls ? roomControls.historyHost && createPortal(historyButton, roomControls.historyHost) : historyButton}
         <details ref={optionsRef} className="nc-climate-options" onKeyDown={event=>{if(event.key==='Escape'){event.currentTarget.open=false;event.currentTarget.querySelector('summary')?.focus()}}}>
           <summary aria-label={lithuanian ? 'Žemėlapio nustatymai ir duomenys' : 'Map settings and data'} title={lithuanian ? 'Nustatymai ir duomenys' : 'Settings and data'}><i className="fa-solid fa-ellipsis" /></summary>
           <div className="nc-climate-options-panel">
@@ -370,11 +384,16 @@ export default function ReadingsClimateMap({ areaId, refreshToken, presentation 
       : timeMode === 'history' && historyError
         ? <div className="nc-climate-history-warning"><i className="fa-solid fa-triangle-exclamation" /> {lithuanian ? 'Istorinis klimato žemėlapis nepasiekiamas:' :tx("Historical climate map unavailable:")} {historyError}</div>
         : null}
+    {!roomControls && unplaced.length > 0 && <div className="nc-map-unplaced" role="status">
+      <span>{lithuanian ? 'Plane nepažymėti jutikliai' : 'Missing positions'} · {unplaced.map(node=>node.displayName || node.nodeId || node.devEui).join(', ')}</span>
+      {context.permissions.canEdit && <button type="button" onClick={()=>navigate('/farm-plan?area='+encodeURIComponent(context.area.id)+'&nodes=1')}>{lithuanian ? 'Pažymėti plane' : 'Place on plan'}</button>}
+    </div>}
     {mapView === '3d' ? <Suspense fallback={<div className="nc-climate-map-state" aria-busy="true"><i className="fa-solid fa-spinner fa-spin" /><strong>{lithuanian ? 'Atveriamas erdvinis žemėlapis…' : 'Opening spatial map…'}</strong></div>}>
       <SpatialClimateMap key={context.area.id} context={context} history={history} index={timeMode === 'history' ? historyIndex : null} historyTime={historyFrame?.observedAt} metric={selectedMetric} colorMode={colorMode} soilEcDepthCm={selectedSoilEcDepthCm} at={historyFrameEnd ? Date.parse(historyFrameEnd) : observedNow} onReady={handleCanvasRenderReady} onFallback={() => setMapView('2d')} />
     </Suspense> : <div className={onFloorHeatmap ? "nfm-floor-raster-status" : "nc-climate-map-canvas"}>
       <GreenhouseCanvas
         map={map}
+        viewportKey={cameraScope && heatmapViewportKey(cameraScope, 'standalone:' + context.area.id)}
         onFloorHeatmap={onFloorHeatmap}
         mode="environment"
         readOnly

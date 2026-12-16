@@ -1,7 +1,10 @@
-import { translateInterfaceText as tx } from '../../i18n'
+import { translateInterfaceText as tx, useInterfaceLanguage } from '../../i18n'
+import { getMetricDefinition } from '../../domain/metricRegistry'
 import { WorkspaceRole } from '../../state/workspaceRole'
-import { useContext, useEffect, useMemo, useState } from 'react'
+import { useContext, useEffect, useMemo, useRef, useState } from 'react'
 import { useLocation, useNavigate } from 'react-router'
+import AreaEditDialog from './AreaEditDialog'
+import AreaGroupActions from './AreaGroupActions'
 import { ModalPortal } from '../../components/ModalPortal'
 import { StructureHeader, StructureSummary, StructureFooter } from '../../components/StructureWorkspace'
 import { neurocropApi } from '../../services/api/neurocropApi'
@@ -20,6 +23,9 @@ type AreaRow = {
   id: string
   name: string
   kind: string
+  dashboardSections: JsonRecord[]
+  nodeDataAvailable: boolean
+  profileLabel: string
   location: string
   createdAt: string
   sections: JsonRecord[]
@@ -101,6 +107,43 @@ function healthCopy(health: Health) {
   return tx('Not configured')
 }
 
+function sensorSummary(area: AreaRow, lt: boolean) {
+  if (!area.nodeDataAvailable) return lt ? 'Duomenys nepasiekiami' : 'Data unavailable'
+  if (!area.nodeCount) return lt ? 'Jutiklių nėra' : 'No sensors'
+  return lt
+    ? `${area.reportingCount} iš ${area.nodeCount} siunčia duomenis`
+    : `${area.reportingCount} of ${area.nodeCount} reporting`
+}
+
+function AreaHealth({area, lt}: {area: AreaRow; lt: boolean}) {
+  const reasons = new Set<string>()
+  if (area.health === 'attention' || area.health === 'critical') {
+    for (const section of area.dashboardSections) {
+      const condition = section.mainCondition
+      if (!condition || !Array.isArray(condition.target)) continue
+      const {metricId, value, target: [min, max]} = condition
+      const metric = getMetricDefinition(metricId)
+      if (!metric || ![value, min, max].every(Number.isFinite) || min > max || (value >= min && value <= max)) continue
+      const name = lt ? metric.labelLt : metric.label
+      const direction = value < min ? (lt ? 'žemiau tikslinės ribos' : 'below target') : (lt ? 'virš tikslinės ribos' : 'above target')
+      const number = new Intl.NumberFormat(lt ? 'lt-LT' : 'en', {maximumFractionDigits:metric.decimals})
+      const prefix = section.name && section.name !== area.name ? section.name + ' · ' : ''
+      reasons.add(`${prefix}${name} ${number.format(value)} ${metric.unit} — ${direction} (${number.format(min)}–${number.format(max)} ${metric.unit}).`)
+    }
+    if (area.nodeDataAvailable && area.reportingCount < area.nodeCount) reasons.add(sensorSummary(area, lt))
+  }
+  const id = 'area-health-' + encodeURIComponent(area.id)
+  return <div className="nc-area-health"><b>{area.score ?? '—'}</b>
+    {reasons.size ? <>
+      <button type="button" data-health={area.health} popoverTarget={id} aria-label={healthCopy(area.health) + ' · ' + area.name}>{healthCopy(area.health)}</button>
+      <div id={id} popover="auto" className="nc-area-health-note">
+        <strong>{area.name} · {healthCopy(area.health)}</strong>
+        <ul>{Array.from(reasons, reason => <li key={reason}>{reason}</li>)}</ul>
+      </div>
+    </> : <i data-health={area.health}>{healthCopy(area.health)}</i>}
+  </div>
+}
+
 function kindIcon(kind: string) {
   const normalized = kind.toLowerCase()
   if (normalized.includes('field')) return 'fa-wheat-awn'
@@ -116,7 +159,11 @@ function errorMessage(error: unknown, fallback: string) {
 }
 
 export default function AreasWorkspace() {
-  const canEdit = ['owner', 'admin', 'grower'].includes(useContext(WorkspaceRole))
+  const lt = useInterfaceLanguage().language === 'lt'
+  const [editArea, setEditArea] = useState<AreaRow | null>(null)
+  const role = useContext(WorkspaceRole)
+  const canEdit = ['owner', 'admin', 'grower'].includes(role)
+  const canManageNodes = ['owner', 'admin', 'technician'].includes(role)
   const location = useLocation()
   const navigate = useNavigate()
   const greenhouseMapBeta = window.NEUROCROP_CONFIG?.greenhouseMapBeta === true
@@ -130,8 +177,7 @@ export default function AreasWorkspace() {
   const [query, setQuery] = useState('')
   const [healthFilter, setHealthFilter] = useState<HealthFilter>('all')
   const [sort, setSort] = useState<SortMode>('name')
-  const [expandedId, setExpandedId] = useState<string | null>(null)
-  const [menuId, setMenuId] = useState<string | null>(null)
+  const confirmation = useRef<HTMLDialogElement>(null)
   const [deleteState, setDeleteState] = useState<DeleteState | null>(null)
   const [busy, setBusy] = useState(false)
   const workspaceReady = workspaceAccess.stage === 'ready'
@@ -147,8 +193,8 @@ export default function AreasWorkspace() {
       setStatus((current) => current === 'ready' ? current : 'loading')
       setError('')
       try {
-        const [dashboardResult, areasResult, sectionsResult, nodesResult] = await Promise.allSettled([
-          neurocropApi.getDashboard(), neurocropApi.getAreas(), neurocropApi.getSections(), neurocropApi.getNodes(),
+        const [dashboardResult, areasResult, sectionsResult, nodesResult, profilesResult] = await Promise.allSettled([
+          neurocropApi.getDashboard(), neurocropApi.getAreas(), neurocropApi.getSections(), neurocropApi.getNodes(), neurocropApi.getCropProfiles(),
         ])
         if (cancelled) return
         if (areasResult.status === 'rejected' && dashboardResult.status === 'rejected') throw areasResult.reason
@@ -159,12 +205,15 @@ export default function AreasWorkspace() {
         const dashboardMap = new Map(dashboardAreas.map((area) => [areaId(area), area]))
         const managementMap = new Map(managementAreas.map((area) => [areaId(area), area]))
         const ids = new Set([...dashboardMap.keys(), ...managementMap.keys()].filter(Boolean))
+        const profileNames = new Map((profilesResult.status === 'fulfilled' ? asArray(profilesResult.value as JsonRecord, ['profiles']) : []).map(profile => [profile.id, profile.name]))
         const normalized = [...ids].map((id): AreaRow => {
           const management = managementMap.get(id) || {}
           const dashboard = dashboardMap.get(id) || {}
           const dashboardSections = asArray(dashboard, ['zones', 'sections'])
-          const managedSections = sections.filter((section) => sectionAreaId(section) === id && section.is_area_default!==true)
-          const areaSections = managedSections.length ? managedSections : dashboardSections
+          const areaDefault = sections.find(section => sectionAreaId(section) === id && (section.is_area_default || section.isAreaDefault))
+          const profileId = management.crop_profile ?? areaDefault?.crop_profile ?? areaDefault?.cropProfile
+          const managedSections = sections.filter((section) => sectionAreaId(section) === id && section.is_area_default!==true && section.isAreaDefault!==true)
+          const areaSections = sectionsResult.status === 'fulfilled' ? managedSections : dashboardSections.filter(group => !group.is_area_default && !group.isAreaDefault)
           const sectionIds = new Set(areaSections.map(sectionId).filter(Boolean))
           const areaNodes = nodes.filter((node) => nodeAreaId(node) === id || sectionIds.has(nodeSectionId(node)))
           const sectionCount = Number(management.sections ?? management.sectionCount ?? managedSections.length) || 0
@@ -176,6 +225,9 @@ export default function AreasWorkspace() {
             name: text(management.name || dashboard.name || id, 'Unnamed area'),
             kind: text(management.kind || dashboard.kind || management.type || dashboard.type, 'Growing area'),
             location: text(management.location || dashboard.location),
+            dashboardSections,
+            nodeDataAvailable: nodesResult.status === 'fulfilled',
+            profileLabel: text(profileNames.get(profileId) || profileId),
             createdAt: text(management.created_at || management.createdAt),
             sections: areaSections,
             nodes: areaNodes,
@@ -188,7 +240,6 @@ export default function AreasWorkspace() {
           }
         })
         setAreas(normalized)
-        setExpandedId((current) => current && normalized.some((area) => area.id === current) ? current : null)
         setStatus('ready')
       } catch (loadError) {
         if (cancelled) return
@@ -200,12 +251,13 @@ export default function AreasWorkspace() {
     return () => { cancelled = true }
   }, [location.pathname, refreshToken])
 
+  const deletingId = deleteState?.id
   useEffect(() => {
-    if (!menuId) return
-    const close = () => setMenuId(null)
-    window.addEventListener('click', close)
-    return () => window.removeEventListener('click', close)
-  }, [menuId])
+    const dialog = confirmation.current
+    if (!deletingId || !dialog) return
+    dialog.showModal()
+    return () => dialog.close()
+  }, [deletingId])
 
   const summary = useMemo(() => ({
     sections: areas.reduce((sum, area) => sum + area.sectionCount, 0),
@@ -230,13 +282,9 @@ export default function AreasWorkspace() {
     navigate('/farm-plan?add=1')
   }
 
-  function openEdit(area: AreaRow) {
-    setMenuId(null)
-    navigate(`/farm-plan?area=${encodeURIComponent(area.id)}`)
-  }
 
   async function deleteArea() {
-    if (!deleteState) return
+    if (!deleteState || busy || !canEdit) return
     setBusy(true)
     setModalError('')
     try {
@@ -244,6 +292,7 @@ export default function AreasWorkspace() {
       await workspaceAccess.refresh()
       setFeedback({ tone: 'success', message: deleteState.keepSections ? 'Area deleted. Its growing groups are now unassigned.' : 'Area and its growing groups were deleted.' })
       setDeleteState(null)
+      setEditArea(null)
       setRefreshToken((value) => value + 1)
     } catch (deleteError) {
       setModalError(errorMessage(deleteError, 'Area could not be deleted.'))
@@ -252,16 +301,33 @@ export default function AreasWorkspace() {
     }
   }
 
-  function addSection(area: AreaRow) {
-    navigate(`/sections?area=${encodeURIComponent(area.id)}&create=1`)
-  }
 
 
+  const edited = areas.find(row => row.id === editArea?.id) ?? editArea
   return <div className="nc-areas-page nc-structure-page">
     <StructureHeader className="nc-areas-head" title={tx('Areas')}
       description={tx('Top-level monitored environments: greenhouses, fields, rooms, and trial facilities.')}
       action={<div className="nc-areas-head-actions"><button type="button" className="nc-areas-button" onClick={()=>navigate('/farm-plan')}><i className="fa-solid fa-draw-polygon" />{tx('Farm plan')}</button>{canEdit && <button type="button" className="nc-areas-button primary" onClick={openCreate}><i className="fa-solid fa-plus" aria-hidden="true" />{tx('Create area')}</button>}</div>} />
 
+    {canEdit && edited && editArea && <AreaEditDialog key={editArea.id} areaId={editArea.id} name={editArea.name} onClose={() => setEditArea(null)}
+      onDelete={() => {
+        setModalError('')
+        setDeleteState({id: edited.id, name: edited.name, sectionCount: edited.sectionCount, keepSections: true})
+      }}
+      groupsLabel={(lt ? 'Auginimo grupės (nebūtina)' : 'Growing groups (optional)') + ' · ' + edited.sectionCount}
+      groups={<section className="nc-area-group-panel" aria-label={`${tx("Growing groups")} · ${edited.name}`}>
+            {edited.sections.length > 0 && <p>{edited.sections.map(group => group.name).join(', ')}</p>}
+            <AreaGroupActions area={edited} onAssigned={() => setRefreshToken(value => value + 1)} onCreate={async name => {
+              await neurocropApi.createSection({ areaId: edited.id, name })
+              setRefreshToken(value => value + 1)
+              return true
+            }} />
+          </section>}
+      onRename={async (name, previous) => {
+        await neurocropApi.renameArea(editArea.id, name, previous)
+        setAreas(current => current.map(row => row.id === editArea.id ? {...row,name} : row))
+        setRefreshToken(current => current + 1)
+      }} onProfileSaved={() => setRefreshToken(current => current + 1)} />}
     {feedback ? <div className={`nc-areas-feedback ${feedback.tone}`} role="status"><i className={`fa-solid ${feedback.tone === 'success' ? 'fa-circle-check' : 'fa-triangle-exclamation'}`} /><span>{feedback.message}</span><button type="button" onClick={() => setFeedback(null)} aria-label={tx("Dismiss")}><i className="fa-solid fa-xmark" /></button></div> : null}
 
     <StructureSummary className="nc-areas-summary" label={tx('Area summary')} loading={status === 'loading'} items={[
@@ -284,53 +350,40 @@ export default function AreasWorkspace() {
       {status === 'ready' && areas.length && !visibleAreas.length ? <div className="nc-areas-empty compact"><i className="fa-solid fa-filter-circle-xmark" /><h2>{tx("No matching areas")}</h2><p>{tx("Clear the search or health filter to see the full directory.")}</p><button type="button" onClick={() => { setQuery(''); setHealthFilter('all') }}>{tx("Clear filters")}</button></div> : null}
 
       {status === 'ready' && visibleAreas.length ? <div className="nc-area-list">
-        <div className="nc-area-list-head"><span>{tx("Area")}</span><span>{tx("Environment")}</span><span>{tx("Coverage")}</span><span>{tx("Health")}</span><span>{tx("Area Map")}</span><span /></div>
-        {visibleAreas.map((area) => <article className={expandedId === area.id ? 'expanded' : ''} key={area.id}>
+        <div className="nc-area-list-head"><span>{tx("Area")}</span><span>{lt ? 'Auginimo profilis' : 'Crop profile'}</span><span>{lt ? 'Jutikliai' : 'Sensors'}</span><span>{tx("Health")}</span><span>{tx("Area Map")}</span></div>
+        {visibleAreas.map((area) => <article key={area.id}>
           <div className="nc-area-row">
-            <button type="button" className="nc-area-name" onClick={() => setExpandedId(expandedId === area.id ? null : area.id)} aria-expanded={expandedId === area.id}>
+            <div className="nc-area-identity"><div className="nc-area-name">
               <span className="nc-area-glyph"><i className={`fa-solid ${kindIcon(area.kind)}`} /></span>
-              <span><strong>{area.name}</strong><small>{area.location ||tx("Location not specified")}</small></span>
-              <i className={`fa-solid fa-chevron-${expandedId === area.id ? 'up' : 'down'}`} />
-            </button>
-            <span className="nc-area-kind">{area.kind}</span>
-            <span className="nc-area-coverage"><strong>{area.sectionCount} {tx("groups")}</strong><small>{area.nodeCount} {tx("nodes ·")} {area.reportingCount} {tx("reporting")}</small></span>
-            <span className="nc-area-health">{area.score !== null ? <b>{area.score}</b> : <b>—</b>}<i data-health={area.health}>{healthCopy(area.health)}</i></span>
+              <span><strong>{area.name}</strong><small>{[area.kind,area.location].filter(Boolean).join(" · ")}</small></span>
+            </div>{canEdit && <button className="nc-rename-toggle" type="button" aria-label={(lt ? 'Redaguoti zoną' : 'Edit area') + ' · ' + area.name} onClick={() => setEditArea(area)}><i className="fa-solid fa-pen" aria-hidden="true" />{lt ? 'Redaguoti' : 'Edit'}</button>}</div>
+            <span className="nc-area-kind">{area.profileLabel || (lt ? 'Nepasirinktas' : 'Not selected')}</span>
+            <span className="nc-area-coverage">{area.nodeCount > 0
+              ? <button type="button" className="nc-area-nodes-link" disabled={!workspaceReady} onClick={() => navigate('/nodes?area=' + encodeURIComponent(area.id))}>{sensorSummary(area, lt)}</button>
+              : <>{sensorSummary(area, lt)}{area.nodeDataAvailable && canManageNodes && <button type="button" className="nc-area-nodes-link" disabled={!workspaceReady}
+                  onClick={() => navigate('/nodes?area=' + encodeURIComponent(area.id) + '&register=1')}>{lt ? 'Pridėti jutiklį' : 'Add sensor'}</button>}</>}</span>
+            <AreaHealth area={area} lt={lt} />
             <div className="nc-area-map-state" data-state={area.mapConfigured ? 'active' : 'setup'}>
               <span><i />{area.mapConfigured ? tx("Active") : tx("Setup required")}</span>
               {greenhouseMapBeta ? <button type="button" onClick={() => navigate(`/farm-plan?area=${encodeURIComponent(area.id)}&layout=1`)}>{tx("Open Area Map")}</button> : null}
               {area.mapEnabled && area.mapConfigured ? <button type="button" disabled={!workspaceReady} onClick={() => navigate(`/greenhouse-live?area=${encodeURIComponent(area.id)}`)} aria-label={`${tx('3D layout')}: ${area.name}`}><i className="fa-solid fa-cube" /> 3D</button> : null}
             </div>
-            <div className="nc-area-actions">
-              <button type="button" onClick={(event) => { event.stopPropagation(); setMenuId(menuId === area.id ? null : area.id) }} aria-label={`Actions for ${area.name}`} aria-expanded={menuId === area.id}><i className="fa-solid fa-ellipsis-vertical" /></button>
-              {menuId === area.id ? <div onClick={(event) => event.stopPropagation()}>
-                {canEdit && <button type="button" onClick={() => openEdit(area)}><i className="fa-solid fa-pen" />{tx("Edit area")}</button>}
-                {canEdit && <button type="button" onClick={() => addSection(area)}><i className="fa-solid fa-plus" />{tx("Add growing group")}</button>}
-                {area.mapEnabled && area.mapConfigured ? <button type="button" disabled={!workspaceReady} onClick={() => navigate(`/greenhouse-live?area=${encodeURIComponent(area.id)}`)}><i className="fa-solid fa-cube" />{tx('3D layout')}</button> : null}
-                {greenhouseMapBeta ? <button type="button" onClick={() => navigate(`/farm-plan?area=${encodeURIComponent(area.id)}&layout=1`)}><i className="fa-solid fa-draw-polygon" />{tx("Open Area Map")}</button> : null}
-                <button type="button" disabled={!workspaceReady} onClick={() => navigate('/nodes?area=' + encodeURIComponent(area.id))}><i className="fa-solid fa-microchip" />{tx("Manage nodes")}</button>
-                {canEdit && <button type="button" className="danger" onClick={() => { setMenuId(null); setModalError(''); setDeleteState({ id: area.id, name: area.name, sectionCount: area.sectionCount, keepSections: true }) }}><i className="fa-solid fa-trash" />{tx("Delete area")}</button>}
-              </div> : null}
-            </div>
           </div>
-          {expandedId === area.id ? <div className="nc-area-detail">
-            <div><p>{tx("Environment")}</p><strong>{area.kind}</strong><span>{area.location ||tx("No location details added")}</span></div>
-            <div><p>{tx("Coverage")}</p><strong>{area.sectionCount} {tx("groups ·")} {area.nodeCount} {tx("nodes")}</strong><span>{area.nodeCount ? `${area.reportingCount} of ${area.nodeCount} nodes currently reporting` :tx("No hardware assigned yet")}</span></div>
-            <div><p>{tx("Health")}</p><strong>{healthCopy(area.health)}{area.score !== null ? ` · ${area.score}/100` : ''}</strong><span>{area.health === 'stable' ?tx("All available signals are within expected state.") : area.health === 'unconfigured' ?tx("Assign Nodes and a crop profile to begin monitoring.") :tx("Review the Area profile and reporting hardware.")}</span></div>
-            <nav>{canEdit && <button type="button" onClick={() => addSection(area)}><i className="fa-solid fa-plus" />{tx("Add growing group")}</button>}{greenhouseMapBeta ? <button type="button" onClick={() => navigate(`/farm-plan?area=${encodeURIComponent(area.id)}&layout=1`)}><i className="fa-solid fa-draw-polygon" />{tx("Open Area Map")}</button> : null}{canEdit && <button type="button" onClick={() => navigate(`/farm-plan?cultivation=1&area=${encodeURIComponent(area.id)}`)}><i className="fa-solid fa-layer-group" />{tx("Growing groups")}</button>}{canEdit && <button type="button" onClick={() => openEdit(area)}><i className="fa-solid fa-pen" />{tx("Edit area")}</button>}</nav>
-          </div> : null}
         </article>)}
       </div> : null}
       {status === 'ready' ? <StructureFooter visible={visibleAreas.length} total={areas.length} noun={tx('areas')}
         onReset={query || healthFilter !== 'all' ? () => { setQuery(''); setHealthFilter('all') } : undefined} /> : null}
     </section>
 
-    {deleteState ? <ModalPortal><div className="nc-areas-modal-backdrop" onMouseDown={(event) => { if (event.target === event.currentTarget && !busy) setDeleteState(null) }}><section className="nc-areas-modal danger" role="dialog" aria-modal="true" aria-labelledby="nc-area-delete-title">
+    {canEdit && deleteState ? <ModalPortal><dialog ref={confirmation} className="nc-areas-modal-backdrop" aria-labelledby="nc-area-delete-title"
+      onCancel={event => {event.preventDefault(); if (!busy) setDeleteState(null)}}
+      onClick={event => {if (event.target === event.currentTarget && !busy) setDeleteState(null)}}><section className="nc-areas-modal danger">
       <header><div><p>{tx("Destructive action")}</p><h2 id="nc-area-delete-title">{tx("Delete “")}{deleteState.name}”?</h2><span>{tx("This removes the area from the workspace. Choose what happens to its sections.")}</span></div>{canEdit && <button type="button" onClick={() => setDeleteState(null)} disabled={busy} aria-label={tx("Close")}><i className="fa-solid fa-xmark" /></button>}</header>
       {modalError ? <div className="nc-areas-modal-error" role="alert"><i className="fa-solid fa-triangle-exclamation" />{modalError}</div> : null}
       <div className="nc-area-delete-choice">
         {deleteState.sectionCount ? <><label><input type="radio" checked={deleteState.keepSections} onChange={() => setDeleteState({ ...deleteState, keepSections: true })} /><span><strong>{tx("Keep")} {deleteState.sectionCount} {tx("groups")}</strong><small>{tx("Growing groups become unassigned and can be moved to another Area.")}</small></span></label><label><input type="radio" checked={!deleteState.keepSections} onChange={() => setDeleteState({ ...deleteState, keepSections: false })} /><span><strong>{tx("Delete Area and growing groups")}</strong><small>{tx("This permanently removes all growing groups in the Area.")}</small></span></label></> : <p>{tx("This Area has no optional growing groups.")}</p>}
       </div>
       <footer>{canEdit && <button type="button" className="nc-areas-button secondary" onClick={() => setDeleteState(null)} disabled={busy}>{tx("Cancel")}</button>}<button type="button" className="nc-areas-button danger" onClick={deleteArea} disabled={busy}>{busy ?tx("Deleting…") :tx("Delete area")}</button></footer>
-    </section></div></ModalPortal> : null}
+    </section></dialog></ModalPortal> : null}
   </div>
 }

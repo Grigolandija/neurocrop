@@ -1,5 +1,5 @@
 import { describe,expect,it } from 'vitest'
-import { nodeHeightCentimetres,refreshFarmNodeMetadata,unassignedFarmNodes } from './farmNodes'
+import { farmNodeAreas,farmVisibleNodeMaps,nodeHeightCentimetres,refreshFarmNodeMetadata,unassignedFarmNodes } from './farmNodes'
 import { farmEditorMap,newFarmObject,layoutSignature } from './farmLayoutData'
 import { emptyFarmPlan,type FarmPlanDocument } from './farmPlanData'
 
@@ -7,6 +7,17 @@ const plan:FarmPlanDocument={...emptyFarmPlan(),name:'Farm',areas:[{id:'a',name:
 const node={devEui:'70b3d57ed006abcd',nodeId:'NSN-000003',sensors:[],status:'online' as const,installationHeightM:1.5,installationConfirmedAt:'2026-10-25T10:00:00Z'}
 
 describe('Farm Node placement context',()=>{
+  it('hides moved node markers from the old area without changing the saved drawing',()=>{
+    const map=farmEditorMap(plan,'a',{}), sensor=newFarmObject('sensor-node',map,undefined,node)
+    const equipment=newFarmObject('growing-table',map)
+    map.objects=[sensor,equipment]
+    const maps={a:map}
+    const moved=farmNodeAreas({nodes:[{devEui:node.devEui.toUpperCase(),areaId:'b'}]})
+    expect(farmVisibleNodeMaps(maps,moved).a.objects).toEqual([equipment])
+    expect(farmVisibleNodeMaps(maps,farmNodeAreas({nodes:[{devEui:node.devEui,areaId:'a'}]})).a.objects).toEqual([sensor,equipment])
+    expect(farmVisibleNodeMaps(maps,farmNodeAreas(null))).toBe(maps)
+    expect(map.objects).toEqual([sensor,equipment])
+  })
   it('offers only real unassigned hardware and converts its stored centimetres without inventing readings',()=>{
     const nodes=unassignedFarmNodes({nodes:[{devEui:node.devEui.toUpperCase(),name:'NSN-000003',areaId:null,installationHeightCm:150,sensorPresence:{co2:true,light:false}}, {devEui:'70b3d57ed006abce',areaId:'another-area'}, {devEui:'not-hardware'}]})
     expect(nodes).toHaveLength(1)

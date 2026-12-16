@@ -1,5 +1,6 @@
 import { outlinePoints } from '../../../../backend/area-map-outline.js'
 import Konva from 'konva'
+import { readHeatmapViewport, writeHeatmapViewport } from '../heatmapViewport'
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { createPortal } from 'react-dom'
 import { Circle, Group, Image as KonvaImage, Layer, Line, Rect, Stage, Text, Transformer } from 'react-konva'
@@ -14,12 +15,13 @@ import { isWallMountedType, snapRectangleBounds, snapRectanglePosition, snapObje
 import { METRICS, OBJECT_LIBRARY, type GreenhouseMap, type GreenhouseObject, type MapMode, type ObjectType } from '../model'
 
 import { MapSensorDetails, type MapSensorPoint, type SensorDisplay } from './MapSensorDetails'
-import { objectPlanPose } from './floorFootprints'
+import { objectPlanPose, type FloorLine } from './floorFootprints'
 
 import { composeMapLayer, mapContourPaths, mapSensorPoints, MIN_HEATMAP_SENSOR_COUNT } from './climateMapLayers'
 
 export type FloorHeatmap = SensorDisplay & {
   image: ImageData
+  lines: FloorLine[]
   widthM: number
   lengthM: number
   hasHeatmap: boolean
@@ -28,6 +30,7 @@ export type FloorHeatmap = SensorDisplay & {
 export type FloorHeatmapListener = (floor: FloorHeatmap | null) => void
 
 type Props = {
+  viewportKey?: string
   onFloorHeatmap?: FloorHeatmapListener
   map: GreenhouseMap
   mode: MapMode
@@ -400,7 +403,7 @@ function ObjectShape({ object, map, selected, editable, environmentView, viewSca
   </Group>
 }
 
-export default function GreenhouseCanvas({ map, mode, readOnly = false, showObjectNames = true, legendHost, soilProfileHost, compactLegend = false, soilEcDepthCm, target, colorMode = 'condition', language = 'en', selectedIds, snap, onSelect, onMove, onUpdate, onAdd, onRenderReady, referenceTime, onFloorHeatmap }: Props) {
+export default function GreenhouseCanvas({ map, mode, readOnly = false, showObjectNames = true, legendHost, soilProfileHost, compactLegend = false, soilEcDepthCm, target, colorMode = 'condition', language = 'en', selectedIds, snap, onSelect, onMove, onUpdate, onAdd, onRenderReady, referenceTime, onFloorHeatmap, viewportKey }: Props) {
   const hostRef = useRef<HTMLDivElement>(null)
   const stageRef = useRef<Konva.Stage>(null)
   const transformerRef = useRef<Konva.Transformer>(null)
@@ -415,18 +418,36 @@ export default function GreenhouseCanvas({ map, mode, readOnly = false, showObje
   const [hoveredSensorId, setHoveredSensorId] = useState<string | null>(null)
   const [selectedSensorId, setSelectedSensorId] = useState<string | null>(null)
   const [soilEcProfile, setSoilEcProfile] = useState<SoilEcProfile | null>(null)
-  const [heatmap, setHeatmap] = useState<{ sourceMap: GreenhouseMap; colorMode: HeatmapColorMode; canvas: HTMLCanvasElement; grid: HeatmapGrid; min: number; max: number; observedMin: number; observedMax: number; count: number; contourInterval: number; calculatedAt: Date; soilEcDepthCm?: number } | null>(null)
+  const heatmapRequest = useMemo(() => ({ map, mode, colorMode, soilEcDepthCm, referenceTime }), [map, mode, colorMode, soilEcDepthCm, referenceTime])
+  const [heatmapResult, setHeatmapResult] = useState<{
+    request: typeof heatmapRequest
+    raster: { canvas: HTMLCanvasElement; grid: HeatmapGrid; min: number; max: number; observedMin: number; observedMax: number; count: number; contourInterval: number; calculatedAt: Date; soilEcDepthCm?: number } | null
+  } | null>(null)
+  const heatmap = heatmapResult?.raster ?? null
   const [renderedAt] = useState(Date.now)
   const tr = useCallback((english: string, lithuanian: string) => language === 'lt' ? lithuanian : english, [language])
   const metricLabel = (key: GreenhouseMap['heatmapSettings']['metric']) =>
     language === 'lt' ? METRICS[key].labelLt : METRICS[key].label
 
-  const fit = useCallback(() => {
+  const fittedScale = useMemo(() => {
     const paddingX = readOnly ? 16 : 85
     const paddingY = readOnly ? 16 : 90
-    const scale = Math.max(readOnly ? .01 : 2, Math.min((size.width - paddingX * 2) / map.dimensions.widthM, (size.height - paddingY * 2) / map.dimensions.lengthM))
-    setView({ scale, x: (size.width - map.dimensions.widthM * scale) / 2, y: (size.height - map.dimensions.lengthM * scale) / 2 })
+    return Math.max(readOnly ? .01 : 2, Math.min((size.width - paddingX * 2) / map.dimensions.widthM, (size.height - paddingY * 2) / map.dimensions.lengthM))
   }, [map.dimensions.lengthM, map.dimensions.widthM, readOnly, size])
+  const fit = useCallback(() => {
+    const saved = viewportKey ? readHeatmapViewport(viewportKey) : null
+    const scale = fittedScale / (saved?.zoom ?? 1)
+    const [dx, dy] = saved?.mapOffset ?? [0, 0]
+    setView({scale, x: (size.width * (1 + dx) - map.dimensions.widthM * scale) / 2,
+      y: (size.height * (1 - dy) - map.dimensions.lengthM * scale) / 2})
+  }, [fittedScale, size, map.dimensions.widthM, map.dimensions.lengthM, viewportKey])
+  function moveView(next: typeof view) {
+    setView(next)
+    if (viewportKey) writeHeatmapViewport(viewportKey, {zoom: fittedScale / next.scale, mapOffset: [
+      (2 * next.x + map.dimensions.widthM * next.scale) / size.width - 1,
+      1 - (2 * next.y + map.dimensions.lengthM * next.scale) / size.height,
+    ]})
+  }
 
   useEffect(() => {
     const host = hostRef.current
@@ -481,7 +502,7 @@ export default function GreenhouseCanvas({ map, mode, readOnly = false, showObje
     }
     if (mode !== 'environment' || !map.heatmapSettings.enabled || points.length < MIN_HEATMAP_SENSOR_COUNT) {
       const clearTimer = window.setTimeout(() => {
-        setHeatmap(null)
+        setHeatmapResult({ request: heatmapRequest, raster: null })
         signalRendered()
       }, 0)
       return () => {
@@ -503,42 +524,37 @@ export default function GreenhouseCanvas({ map, mode, readOnly = false, showObje
           scale,
           Number.isFinite(referenceTimeMs) ? referenceTimeMs : Date.now(),
         )
-        if (!grid) setHeatmap(null)
-        else {
-          const observedValues = points.map((point) => point.value)
-          const observedRange: [number, number] = [Math.min(...observedValues), Math.max(...observedValues)]
-          const contrastRange: [number, number] = observedRange
-          setHeatmap({
-            sourceMap: map, colorMode,
-            canvas: renderHeatmapCanvas(
-              grid,
-              metric,
-              map.heatmapSettings.opacity,
-              map.heatmapSettings.showConfidence,
-              contrastRange,
-              colorMode,
-            ),
+        const observedValues = points.map((point) => point.value)
+        const observedRange: [number, number] = [Math.min(...observedValues), Math.max(...observedValues)]
+        setHeatmapResult({ request: heatmapRequest, raster: {
+          canvas: renderHeatmapCanvas(
             grid,
-            min: grid.min,
-            max: grid.max,
-            observedMin: observedRange[0],
-            observedMax: observedRange[1],
-            count: grid.sensorCount,
-            contourInterval: getAdaptiveContourInterval(metric, points.map((point) => point.value), grid.sensorCount),
-            calculatedAt: Number.isFinite(referenceTimeMs) ? new Date(referenceTimeMs) : new Date(),
-            soilEcDepthCm: metric === 'soil-ec' ? soilEcDepthCm : undefined,
-          })
-        }
+            metric,
+            map.heatmapSettings.opacity,
+            map.heatmapSettings.showConfidence,
+            observedRange,
+            colorMode,
+          ),
+          grid,
+          min: grid.min,
+          max: grid.max,
+          observedMin: observedRange[0],
+          observedMax: observedRange[1],
+          count: grid.sensorCount,
+          contourInterval: getAdaptiveContourInterval(metric, observedValues, grid.sensorCount),
+          calculatedAt: Number.isFinite(referenceTimeMs) ? new Date(referenceTimeMs) : new Date(),
+          soilEcDepthCm: metric === 'soil-ec' ? heatmapRequest.soilEcDepthCm : undefined,
+        } })
       } finally {
         signalRendered()
       }
-    }, 180)
+    }, readOnly ? 0 : 180)
     return () => {
       window.clearTimeout(timer)
       window.cancelAnimationFrame(firstPaintFrame)
       window.cancelAnimationFrame(settledPaintFrame)
     }
-  }, [colorMode, map, mode, onRenderReady, points, referenceTime, soilEcAllValues, soilEcDepthCm])
+  }, [colorMode, heatmapRequest, map, mode, onRenderReady, points, readOnly, referenceTime, soilEcAllValues])
 
   const pointerWorld = useCallback(() => {
     const stage = stageRef.current
@@ -710,19 +726,18 @@ export default function GreenhouseCanvas({ map, mode, readOnly = false, showObje
     return mapContourPaths(heatmap.grid, heatmap.contourInterval, map.dimensions)
   }, [heatmap, map.dimensions, showContours])
   useEffect(() => {
-    if (!onFloorHeatmap) return
-    // A cold raster is still loading. Keep the equipment visible until the first layer is resolved.
-    if (!heatmap && !insufficientHeatmapSources) return
+    // Keep the entire previously published frame until this request resolves, even if it resolves empty.
+    if (!onFloorHeatmap || heatmapResult?.request !== heatmapRequest) return
     const metric = map.heatmapSettings.metric
-    const hasHeatmap = !insufficientHeatmapSources && !!heatmap && heatmap.sourceMap === map && heatmap.colorMode === colorMode
-      && heatmap.soilEcDepthCm === (metric === 'soil-ec' ? soilEcDepthCm : undefined)
+    const raster = heatmap?.grid.dataCellCount ? heatmap.canvas : null
+    const hasHeatmap = raster !== null
     const { widthM, lengthM } = map.dimensions
     const objects = orderedObjects.filter(object => object.visible && visibleLayers.get(object.layerId)?.visible)
-    const canvas = composeMapLayer(map, objects, hasHeatmap ? heatmap.canvas : null, hasHeatmap ? contourPaths : [], 1024)
+    const { canvas, lines } = composeMapLayer(map, objects, raster, hasHeatmap ? contourPaths : [], 1024)
     const ctx = canvas.getContext('2d')!
-    onFloorHeatmap({ image: ctx.getImageData(0, 0, canvas.width, canvas.height), widthM, lengthM,
+    onFloorHeatmap({ lines, image: ctx.getImageData(0, 0, canvas.width, canvas.height), widthM, lengthM,
       hasHeatmap, sensors: readOnlySensorPoints, metric, soilEcDepthCm, freshnessReferenceMs, language })
-  }, [onFloorHeatmap, heatmap, map, colorMode, soilEcDepthCm, contourPaths, insufficientHeatmapSources,
+  }, [onFloorHeatmap, heatmap, heatmapResult, heatmapRequest, map, soilEcDepthCm, contourPaths,
     orderedObjects, visibleLayers, readOnlySensorPoints, freshnessReferenceMs, language])
 
   const contourLabels = useMemo(() => {
@@ -814,6 +829,7 @@ export default function GreenhouseCanvas({ map, mode, readOnly = false, showObje
     {heatmap ? <>
       <div className="gh-legend-scale">
         <button className={`gh-contour-toggle ${showContours ? 'active' : ''}`} type="button" disabled={heatmap.count < MIN_CONTOUR_SENSOR_COUNT} onClick={() => setShowContours((current) => !current)} title={tr('Contour spacing adapts to the measured range and data coverage.', 'Izolinijų žingsnis prisitaiko prie matuojamo diapazono ir duomenų padengimo.')}><i className="fa-solid fa-lines-leaning" />{readOnly ? showContours ? tr('Contours on', 'Izolinijos įjungtos') : tr('Contours off', 'Izolinijos išjungtos') : tr('Contours', 'Izolinijos')} · {heatmap.contourInterval} {METRICS[map.heatmapSettings.metric].unit}</button>
+        {onFloorHeatmap && <span className="gh-room-legend-label">{tr('Mapped range', 'Žemėlapyje rodomas diapazonas')}</span>}
         <div className="gh-color-scale-wrap">
           <div className="gh-color-scale" style={{ background: scaleGradient(legendMin, legendMax, METRICS[map.heatmapSettings.metric], [legendMin, legendMax], colorMode) }} />
           {targetMarker ? <span
@@ -827,7 +843,7 @@ export default function GreenhouseCanvas({ map, mode, readOnly = false, showObje
       </div>
       <div className="gh-legend-meta">
         {!compactLegend ? <em className="gh-color-mode-note" title={colorMode === 'contrast' ? tr('Relative colours: current frame minimum to maximum.', 'Santykinės spalvos: nuo šio kadro minimumo iki maksimumo.') : tr('Stable colours: the same value always keeps the same colour.', 'Stabilios spalvos: ta pati reikšmė visada turi tą pačią spalvą.')}><i className={`fa-solid ${colorMode === 'contrast' ? 'fa-circle-half-stroke' : 'fa-temperature-half'}`} /> {colorMode === 'contrast' ? tr('Relative colours: current frame minimum to maximum.', 'Santykinės spalvos: nuo šio kadro minimumo iki maksimumo.') : tr('Stable colours: the same value always keeps the same colour.', 'Stabilios spalvos: ta pati reikšmė visada turi tą pačią spalvą.')}</em> : null}
-        {target ? <div className={`gh-target-state ${targetState}`}><b>{targetState === 'optimal' ? tr('Inside target', 'Tiksliniame diapazone') : targetState === 'low' ? tr('Below target', 'Žemiau tikslo') : targetState === 'high' ? tr('Above target', 'Virš tikslo') : tr('Target configured', 'Tikslas nustatytas')}</b><span>{target[0]}–{target[1]} {METRICS[map.heatmapSettings.metric].unit}</span></div> : null}
+        {target ? <div className={`gh-target-state ${onFloorHeatmap ? '' : targetState}`}><b>{onFloorHeatmap ? tr('Target range', 'Tikslinis intervalas') : targetState === 'optimal' ? tr('Inside target', 'Tiksliniame diapazone') : targetState === 'low' ? tr('Below target', 'Žemiau tikslo') : targetState === 'high' ? tr('Above target', 'Virš tikslo') : tr('Target configured', 'Tikslas nustatytas')}</b><span>{target[0]}–{target[1]} {METRICS[map.heatmapSettings.metric].unit}</span></div> : null}
         {!compactLegend ? <p><b>{heatmap.count} {tr('sensor sources', 'sensorių šaltiniai')}</b><span>{Math.round(heatmap.grid.dataCellCount / Math.max(1, heatmap.grid.width * heatmap.grid.height) * 100)}% {tr('raster coverage', 'rasterio padengimas')} · {heatmap.grid.cellWidthM.toFixed(2)} m</span><span>{tr('Rendered', 'Atvaizduota')} {heatmap.calculatedAt.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })}</span></p> : null}
         {!compactLegend && map.heatmapSettings.metric === 'soil-ec' && soilEcDepthCm !== undefined ? <em><i className="fa-solid fa-layer-group" /> {soilEcDepthCm} cm {tr('depth', 'gylis')}</em> : null}
         {!compactLegend && map.heatmapSettings.metric === 'soil-ec' && soilEcDepths.length > 1 ? <em><i className="fa-solid fa-crosshairs" /> {tr('Click the map for a vertical profile.', 'Paspauskite žemėlapį vertikaliam profiliui.')}</em> : null}
@@ -842,10 +858,17 @@ export default function GreenhouseCanvas({ map, mode, readOnly = false, showObje
 
   if (onFloorHeatmap) return <>
     {!insufficientHeatmapSources && heatmapLegend && legendHost && createPortal(heatmapLegend, legendHost)}
-    {insufficientHeatmapSources && <p className="nfm-floor-notice" role="status">{tr(
-      `Floor heatmap needs ${MIN_HEATMAP_SENSOR_COUNT} valid sensors. Available: ${points.length}.`,
-      `Grindų žemėlapiui reikia ${MIN_HEATMAP_SENSOR_COUNT} tinkamų jutiklių. Yra ${points.length}.`,
-    )}</p>}
+    {insufficientHeatmapSources && <p className="nfm-floor-notice" role="status">
+      {points.length === 0
+        ? tr('Waiting for readings from positioned nodes for this metric.', 'Laukiama šio rodiklio duomenų iš plane pažymėtų jutiklių.')
+        : points.length === 1
+          ? tr('First reading is visible at the sensor marker.', 'Pirmas rodmuo matomas prie jutiklio žymos.')
+          : tr('Readings are visible at the sensor markers.', 'Rodmenys matomi prie jutiklių žymų.')}
+      {' '}{tr(
+        `Heatmap: ${points.length} of ${MIN_HEATMAP_SENSOR_COUNT} nodes ready.`,
+        `Šilumos žemėlapis · paruošta ${points.length} iš ${MIN_HEATMAP_SENSOR_COUNT} jutiklių.`,
+      )}
+    </p>}
   </>
 
   return <main className="gh-canvas-shell" ref={hostRef}
@@ -869,17 +892,17 @@ export default function GreenhouseCanvas({ map, mode, readOnly = false, showObje
           if (panning) event.target.getStage()?.startDrag()
         }
       }}
-      onDragEnd={(event) => { if (!readOnly && event.target === event.target.getStage()) setView((current) => ({ ...current, x: event.target.x(), y: event.target.y() })) }}
-      draggable={!readOnly && panning} x={view.x} y={view.y} scaleX={view.scale} scaleY={view.scale}
-      onWheel={readOnly ? undefined : (event) => {
+      onDragEnd={(event) => { if ((!readOnly || viewportKey) && event.target === event.target.getStage()) moveView({ ...view, x: event.target.x(), y: event.target.y() }) }}
+      draggable={!!viewportKey || (!readOnly && panning)} x={view.x} y={view.y} scaleX={view.scale} scaleY={view.scale}
+      onWheel={readOnly && !viewportKey ? undefined : (event) => {
         event.evt.preventDefault()
         const stage = stageRef.current
         const pointer = stage?.getPointerPosition()
         if (!stage || !pointer) return
         const oldScale = view.scale
-        const nextScale = Math.max(8, Math.min(140, event.evt.deltaY > 0 ? oldScale / 1.08 : oldScale * 1.08))
+        const nextScale = Math.max(viewportKey ? fittedScale / 3 : 8, Math.min(viewportKey ? fittedScale / .65 : 140, event.evt.deltaY > 0 ? oldScale / 1.08 : oldScale * 1.08))
         const world = { x: (pointer.x - view.x) / oldScale, y: (pointer.y - view.y) / oldScale }
-        setView({ scale: nextScale, x: pointer.x - world.x * nextScale, y: pointer.y - world.y * nextScale })
+        moveView({ scale: nextScale, x: pointer.x - world.x * nextScale, y: pointer.y - world.y * nextScale })
       }}
     >
       <Layer listening={false} imageSmoothingEnabled>

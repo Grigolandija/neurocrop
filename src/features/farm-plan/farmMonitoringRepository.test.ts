@@ -9,6 +9,17 @@ beforeEach(() => {
   vi.mocked(neurocropApi.getCropProfiles).mockResolvedValue({ profiles: [{ id: 'crop', name: 'Crop', metrics: { airTemp: { optimal: [18, 24] } } }] })
 })
 describe('farm monitoring request scope', () => {
+  it('starts loading room measurements while crop profiles are pending', async () => {
+    let release!: () => void
+    vi.mocked(neurocropApi.getCropProfiles).mockImplementation(() => new Promise(resolve => {
+      release = () => resolve({profiles:[]})
+    }))
+    vi.mocked(neurocropApi.getGreenhouseMap).mockResolvedValue({area:{id:'a'},nodes:[]})
+    const monitoring = loadFarmMonitoring(['a'])
+    expect(neurocropApi.getGreenhouseMap).toHaveBeenCalledWith('a')
+    release()
+    expect((await monitoring).contexts.a.area.id).toBe('a')
+  })
   it('shares profile and section requests, limits concurrency, and never loads all Area histories', async () => {
     let active = 0, maximum = 0
     vi.mocked(neurocropApi.getGreenhouseMap).mockImplementation(async id => {

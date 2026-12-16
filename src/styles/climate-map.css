@@ -156,3 +156,6 @@
   .nc-climate-toolbar .nc-climate-view-mode button { min-width: 42px; padding-inline: 10px; }
   .nc-climate-history-toggle { flex: 1; }
 }
+
+.nc-map-unplaced { display:flex; flex-wrap:wrap; align-items:center; gap:.75rem; padding:.45rem .75rem; font-size:var(--type-caption); }
+.nc-map-unplaced button { font:inherit; font-weight:600; color:var(--color-text); border:0; background:transparent; text-decoration:underline; cursor:pointer; }

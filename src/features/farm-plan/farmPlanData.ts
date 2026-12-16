@@ -60,9 +60,10 @@ export function farmPlanScene(plan:FarmPlanDocument):SitePlan{
   return {version:1,dimensions:plan.dimensions,rooms:[],buildings:plan.areas.map(a=>({id:a.id,name:a.name,height:a.height,greenhouse:a.kind==='greenhouse',open:a.kind==='zone',polygon:a.polygon})),zones:plan.areas.map(a=>({id:a.id,areaId:a.id,name:a.name,buildingId:a.id,kind:a.kind==='greenhouse' ? 'greenhouse' : 'room',height:a.height,polygon:a.polygon,label:insideLabel(a.polygon),sensors:[]}))}
 }
 
-export function insertFarmArea(plan:FarmPlanDocument,inEnglish=false):{plan:FarmPlanDocument;id:string}{
+export function insertFarmArea(plan:FarmPlanDocument,inEnglish=false,size?:{width:number;length:number}):{plan:FarmPlanDocument;id:string}{
   if(plan.areas.length>=80)throw new Error('Plane gali būti iki 80 erdvių.')
-  const width=Math.max(.5,Math.min(8,plan.dimensions.widthM-2)),depth=Math.max(.5,Math.min(5,plan.dimensions.lengthM-2))
+  const width=size?.width ?? Math.max(.5,Math.min(8,plan.dimensions.widthM-2)),depth=size?.length ?? Math.max(.5,Math.min(5,plan.dimensions.lengthM-2))
+  if(![width,depth].every(n=>Number.isFinite(n) && n>=.1 && n<=10000))throw new Error(inEnglish ? 'Invalid room dimensions.' : 'Netinkami zonos matmenys.')
   const margin=Math.min(1,plan.dimensions.widthM/10,plan.dimensions.lengthM/10)
   const fits=(x:number,y:number)=>!plan.areas.some(a=>{const b=zoneBounds(a);return x+width+.5>b.minX && x-.5<b.maxX && y+depth+.5>b.minY && y-.5<b.maxY})
   let position:SitePoint|null=null

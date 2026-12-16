@@ -2,6 +2,7 @@ import { getInterfaceLanguage, translateInterfaceText as tx } from '../../i18n'
 import { useEffect, useState, type FormEvent } from 'react'
 import { useLocation, useNavigate } from 'react-router'
 import { neurocropApi } from '../../services/api/neurocropApi'
+import { activateWorkspace } from '../../state/workspaceSwitch'
 import '../../styles/settings-workspace.css'
 
 type User = { id: string; email: string; name: string; role: string; organizationId: string; organizationName: string }
@@ -214,12 +215,10 @@ export default function OrganizationWorkspace() {
     if (!organizationId || organizationId === user?.organizationId) return
     setBusyKey('switch')
     try {
-      await neurocropApi.switchOrganization(organizationId)
-      window.location.assign('/organization')
+      await activateWorkspace(organizationId, neurocropApi.switchOrganization)
     } catch (reason) {
       setFeedback({ tone: 'warning', text: errorMessage(reason) })
-      setBusyKey('')
-    }
+    } finally { setBusyKey('') }
   }
 
   const normalizedQuery = memberQuery.trim().toLowerCase()

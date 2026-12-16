@@ -7,11 +7,15 @@ import { useDashboardState } from '../state/dashboardStore'
 import { canAccessWorkspaceRoute, useWorkspaceAccess, workspaceLockReason } from '../state/workspaceAccess'
 import PerformanceDiagnosticsPanel from './PerformanceDiagnosticsPanel'
 import { beginRoutePerformance } from '../services/performanceDiagnostics'
+import WorkspaceSwitcher from './WorkspaceSwitcher'
 
 export type DashboardUser = {
+  id?: string
   email: string
   name?: string
   role?: string
+  organizationId?: string
+  organizationName?: string
   isPlatformAdmin?: boolean
 }
 
@@ -222,6 +226,7 @@ export default function DashboardShell({ user, onSignOut, onPrefetchRoute, child
               <i className="fa-solid fa-bars" aria-hidden="true" />
             </button>
             <div className="header-status-card">
+              <WorkspaceSwitcher user={user} />
               <div className="language-switch header-language-select" role="group" aria-label={t('Language')}>
                 <button type="button" data-language-option="lt" data-active={language === 'lt'} aria-pressed={language === 'lt'} onClick={() => setLanguage('lt')}>LT</button>
                 <button type="button" data-language-option="en" data-active={language === 'en'} aria-pressed={language === 'en'} onClick={() => setLanguage('en')}>EN</button>

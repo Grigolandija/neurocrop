@@ -15,6 +15,7 @@ describe('Area-first onboarding',()=>{
     expect(deriveWorkspaceStage({areas:[{id:'old'}]},{sections:[{area_id:'old'}]},{revision:1,plan:{version:2,areas:[]}})).toBe('needs-area')
     expect(deriveWorkspaceStage({areas:[]},{sections:[]})).toBe('needs-area')
     for(const route of ['/','/nodes','/readings'])expect(canAccessWorkspaceRoute('needs-area',route)).toBe(false)
-    for(const route of ['/farm-plan','/areas','/settings'])expect(canAccessWorkspaceRoute('needs-area',route)).toBe(true)
+    for(const route of ['/farm-plan','/areas','/settings','/organization'])expect(canAccessWorkspaceRoute('needs-area',route)).toBe(true)
+    expect(canAccessWorkspaceRoute('needs-plan','/organization')).toBe(true)
   })
 })

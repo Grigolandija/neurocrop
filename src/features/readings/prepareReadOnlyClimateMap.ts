@@ -1,3 +1,4 @@
+import { savedAreaPositions } from '../greenhouse-map/savedAreaPositions'
 import type { GreenhouseMap, MetricKey } from '../greenhouse-map/model'
 import {
   createAreaMap,
@@ -6,9 +7,9 @@ import {
 } from '../greenhouse-map/services/areaMapRepository'
 
 export function prepareReadOnlyClimateMap(context: AreaMapContext, metric: MetricKey): GreenhouseMap {
-  const source = context.map
-    ? mergeAreaMapContext(context.map, context.area, context.nodes, context.sections, context.geometry)
-    : createAreaMap(context.area, context.nodes, context.sections, context.geometry)
+  const drawing = context.map || createAreaMap(context.area, [], context.sections, context.geometry)
+  const {map, placedNodes} = savedAreaPositions(drawing, context.nodes, context.area.id)
+  const source = mergeAreaMapContext(map, context.area, placedNodes, context.sections, context.geometry)
   const visibleLayerIds = new Set(['structure', 'cultivation', 'irrigation', 'climate', 'environment', 'labels'])
   return {
     ...source,

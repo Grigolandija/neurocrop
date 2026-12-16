@@ -48,7 +48,7 @@
 }
 .nc-focused-measurements article strong { font-size: 1.5rem; }
 .nc-focused-measurements article small { color: var(--color-text-secondary); }
-.designer-app .nc-trends-context.nc-focused-period { display: flex; flex-wrap: wrap; align-items: center; }
+.designer-app .nc-trends-context.nc-focused-period { display: flex; flex-wrap: wrap; align-items: flex-end; }
 .designer-app .nc-focused-period .nc-trends-range { height: auto; }
 .designer-app .nc-focused-period .nc-trends-range button { min-height: 2rem; }
 @media (max-width: 700px) {

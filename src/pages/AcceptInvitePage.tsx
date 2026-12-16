@@ -5,6 +5,8 @@ import ClerkLoginScreen from '../components/ClerkLoginScreen'
 import { AuthLayout, BackToSignIn } from '../features/auth/AuthLayout'
 import { neurocropApi } from '../services/api/neurocropApi'
 import { useInterfaceLanguage } from '../i18n'
+import { notifyWorkspaceActivated } from '../state/workspaceSwitch'
+import type { DashboardUser } from '../components/DashboardShell'
 
 type Invitation = {
   status: 'loading' | 'pending' | 'revoked' | 'expired' | 'accepted' | 'unavailable' | 'invalid' | 'error'
@@ -57,7 +59,8 @@ function ClerkAcceptInvitePage() {
     acceptanceStarted.current = true
     let active = true
     void neurocropApi.acceptInvitation({ token })
-      .then(() => {
+      .then((response) => {
+        notifyWorkspaceActivated((response as { user?: DashboardUser }).user)
         if (active) window.location.assign('/')
       })
       .catch((reason) => {
@@ -156,7 +159,8 @@ function LegacyAcceptInvitePage() {
     setSubmitting(true)
     setError('')
     try {
-      await neurocropApi.acceptInvitation({ token, name, password })
+      const response = await neurocropApi.acceptInvitation({ token, name, password })
+      notifyWorkspaceActivated((response as { user?: DashboardUser }).user)
       window.location.assign('/')
     } catch (reason) {
       try {
