@@ -14,6 +14,7 @@ import { canAccessWorkspaceRoute, useWorkspaceAccess, WorkspaceAccessProvider, w
 import { FieldComingSoonScreen, ProductEntryScreen } from './features/auth/ProductEntryScreen'
 import EuFundedProjectPage from './features/auth/EuFundedProject'
 import { useProductChoice } from './features/auth/productChoice'
+import { setVerifiedWorkspace, watchWorkspaceSwitch } from './state/workspaceSwitch'
 import './App.css'
 import './styles/approved-dashboard.css'
 import './styles/typography-system.css'
@@ -53,6 +54,7 @@ function AuthenticatedMainRoute({ clerkUserId, onClerkSignOut }: { clerkUserId?:
   const { product, selectedNow, chooseProduct, clearProduct } = useProductChoice()
 
   function signOutCurrentUser() {
+    setVerifiedWorkspace()
     clearProduct()
     setUser(null)
     void onClerkSignOut?.()
@@ -61,11 +63,15 @@ function AuthenticatedMainRoute({ clerkUserId, onClerkSignOut }: { clerkUserId?:
   useEffect(() => {
     document.body.classList.add('designer-app')
     let active = true
+    const verifiedAt = Date.now()
     void neurocropApi.getCurrentUser()
       .then((response) => {
         const current = (response as { user?: DashboardUser }).user
         if (clerkUserId && !current?.email) throw new ApiError('The account response is incomplete.', 502, 'INVALID_ACCOUNT_RESPONSE')
-        if (active && current?.email) setUser(current)
+        if (active && current?.email) {
+          setVerifiedWorkspace(current, verifiedAt)
+          setUser(current)
+        }
       })
       .catch((reason) => {
         if (active && clerkUserId) {
@@ -82,6 +88,8 @@ function AuthenticatedMainRoute({ clerkUserId, onClerkSignOut }: { clerkUserId?:
     }
   }, [clerkUserId, authAttempt])
 
+  useEffect(() => user ? watchWorkspaceSwitch() : undefined, [user])
+
   if (!authChecked) return <SessionLoading />
 
   if (authError) {
@@ -94,7 +102,7 @@ function AuthenticatedMainRoute({ clerkUserId, onClerkSignOut }: { clerkUserId?:
 
   if (!user) return clerkConfigured
     ? <SessionLoading />
-    : <LoginScreen onAuthenticated={(current) => { clearProduct(); setUser(current) }} />
+    : <LoginScreen onAuthenticated={(current) => { clearProduct(); setVerifiedWorkspace(current); setUser(current) }} />
 
   if (!product) return <ProductEntryScreen onSelect={chooseProduct} onSignOut={signOutCurrentUser} />
   if (product === 'field') return <FieldComingSoonScreen onBack={clearProduct} onSignOut={signOutCurrentUser} />

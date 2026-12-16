@@ -2,6 +2,7 @@ import { afterEach, beforeEach, expect, test, vi } from 'vitest'
 import { ApiError, downloadFile, request, setAuthTokenProvider } from './client'
 import { neurocropApi } from './neurocropApi'
 import { getDashboardState } from '../../state/dashboardStore'
+import { setVerifiedWorkspace } from '../../state/workspaceSwitch'
 
 const fetchMock = vi.fn<typeof fetch>()
 const json = (body: unknown, status = 200) => new Response(JSON.stringify(body), {
@@ -16,9 +17,27 @@ beforeEach(() => {
   setAuthTokenProvider(null)
 })
 afterEach(() => {
+  setVerifiedWorkspace()
   setAuthTokenProvider(null)
   vi.unstubAllGlobals()
   vi.restoreAllMocks()
+})
+
+test('a tab blocks writes before sending while another tab switches its farm', async () => {
+  let state = { organizationId: 'farm-b', startedAt: Date.now(), pending: true }
+  vi.stubGlobal('localStorage', {
+    getItem: (key: string) => key === 'neurocrop.workspace-switch:person-a' ? JSON.stringify(state) : null,
+  })
+  setVerifiedWorkspace({ id: 'person-a', organizationId: 'farm-a' }, state.startedAt - 1)
+
+  await expect(request('/nodes/example', { method: 'PATCH' })).rejects.toMatchObject({ code: 'WORKSPACE_CHANGED' })
+  state = { ...state, pending: false }
+  await expect(request('/nodes/example', { method: 'PATCH' })).rejects.toMatchObject({ code: 'WORKSPACE_CHANGED' })
+  expect(fetchMock).not.toHaveBeenCalled()
+
+  setVerifiedWorkspace({ id: 'person-a', organizationId: 'farm-b' })
+  fetchMock.mockResolvedValueOnce(json({ ok: true }))
+  await expect(request('/nodes/example', { method: 'PATCH' })).resolves.toEqual({ ok: true })
 })
 
 test('an expired bootstrap token is refreshed once before retrying the current account', async () => {

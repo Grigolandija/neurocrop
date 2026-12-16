@@ -1,7 +1,7 @@
 import { translateInterfaceText as tx } from '../../i18n'
 import { Component, useEffect, useMemo, useRef, useState, type ErrorInfo, type ReactNode } from 'react'
 import { useInterfaceLanguage } from '../../i18n'
-import { Link, useLocation } from 'react-router'
+import { Link, useLocation, useNavigate } from 'react-router'
 import { neurocropApi } from '../../services/api/neurocropApi'
 import { ModalPortal } from '../../components/ModalPortal'
 import { getMetricDefinition } from '../../domain/metricRegistry'
@@ -15,6 +15,7 @@ import {
   aggregationLabel,
   maximumMarker,
   renderTrendChart,
+  withTrendGaps,
   type TrendDayNightSchedule,
 } from './sharedTrendChart'
 import '../../styles/trends-workspace.css'
@@ -26,13 +27,15 @@ type JsonRecord = Record<string, any>
 type RangeKey = '24h' | '7d' | '14d' | '30d'
 type TrendScope = 'section' | 'nodes'
 type ExportResolution = 'raw' | '5' | '10' | '60'
+const defaultExportResolution: ExportResolution = '5'
 type Point = NormalizedTrendPoint
 type Section = { id: string; name: string; areaId: string; areaName: string; profileId: string; available: Set<string>; measured: Set<string> }
 type NodeOption = { devEui: string; name: string; sectionId: string; transportStatus: string }
+type MovedNode = Pick<NodeOption, 'devEui' | 'name' | 'sectionId'> & { sectionName: string | null; metrics: string[] }
 type ReportingModeRecord = { occurredAt: string; devEui: string; mode: string; from: string; initial: boolean }
 type Metric = { key: string; label: string; short: string; unit: string; decimals: number; icon: string }
 type LoadState = 'loading' | 'ready' | 'empty' | 'error'
-type ExportMapNode = { devEui: string; name: string; sectionId: string; sectionName: string; status: string; left: number; top: number; positioned: boolean; metrics: Set<string> }
+type ExportMapNode = { devEui: string; name: string; sectionId: string; sectionName: string; historicalSectionIds?: string[]; status: string; left: number; top: number; positioned: boolean; metrics: Set<string> }
 type ExportMapObject = { id: string; name: string; type: string; left: number; top: number; width: number; height: number }
 type ExportMapState = { status: LoadState; configured: boolean; ratio: number; nodes: ExportMapNode[]; objects: ExportMapObject[]; error: string }
 type TrendNodeMapState = ExportMapState & { areaId: string }
@@ -63,14 +66,19 @@ const rangeConfig: Record<RangeKey, { hours: number; stepMinutes: number; label:
   '14d': { hours: 336, stepMinutes: 60, label: 'Last 14 days' },
   '30d': { hours: 720, stepMinutes: 240, label: 'Last 30 days' },
 }
+const climatePreset = ['airTemp', 'humidity', 'vpd']
+const rootPreset = ['soilEc', 'soilMoisture', 'soilTemp', 'ec', 'ph', 'waterTemp']
+
 function createHistoryWindow(sectionId: string, range: RangeKey, revision: number) {
   const { hours, stepMinutes } = rangeConfig[range]
   const end = new Date()
-  const params = { from: new Date(end.getTime() - hours * 3_600_000).toISOString(), to: end.toISOString(), stepMinutes }
+  const start = new Date(end.getTime() - hours * 3_600_000)
+  const params = { from: start.toISOString(), to: end.toISOString(), stepMinutes }
   return {
     sectionId,
     revision,
     params,
+    timeBounds: [start.getTime(), end.getTime()] as const,
     load: (metric: string, devEui?: string) => neurocropApi.getHistory({ sectionId, metric, devEui, ...params, includeMaximum: 'true' }),
   }
 }
@@ -261,6 +269,10 @@ function exportNodeMetrics(node: JsonRecord) {
   if (number(node.batteryPercent ?? node.battery_percent) !== null) available.add('batteryLevel')
   if (available.has('airTemp') && available.has('humidity')) available.add('vpd')
   return available
+}
+
+function exportNodeInSection(node: ExportMapNode, sectionId: string) {
+  return node.sectionId === sectionId || node.historicalSectionIds?.includes(sectionId)
 }
 
 function normalizeExportMap(payload: JsonRecord): Omit<ExportMapState, 'status' | 'error'> {
@@ -565,12 +577,14 @@ function ReportingModeTimeline({ records, nodes, from, to, lithuanian, locale }:
   </section>
 }
 
-function TrendChart({ series, metric, target, range, dayNightSchedule, modeRecords = [], modeNodes = [], lithuanian = false, locale = 'en-GB' }: {
+function TrendChart({ series, metric, target, range, timeBounds, dayNightSchedule, eventTime, modeRecords = [], modeNodes = [], lithuanian = false, locale = 'en-GB' }: {
   series: ChartInput[]
   metric: Metric
   target: [number, number] | null
   range: RangeKey
+  timeBounds: readonly [number, number]
   dayNightSchedule?: TrendDayNightSchedule
+  eventTime?: string
   modeRecords?: ReportingModeRecord[]
   modeNodes?: NodeOption[]
   lithuanian?: boolean
@@ -578,7 +592,6 @@ function TrendChart({ series, metric, target, range, dayNightSchedule, modeRecor
 }) {
   const ref = useRef<HTMLDivElement>(null)
   const { language } = useInterfaceLanguage()
-  const chartTimeExtent = finiteExtent(series.flatMap((item) => item.points.map((point) => new Date(point.observedAt).getTime())))
   useEffect(() => {
     const element = ref.current
     if (!element) return
@@ -587,21 +600,23 @@ function TrendChart({ series, metric, target, range, dayNightSchedule, modeRecor
       series,
       target,
       rangeKey: range,
+      timeBounds,
       stepMinutes: rangeConfig[range].stepMinutes,
       dayNightSchedule,
+      eventTime,
     })
     if (!chart) return
     const observer = new ResizeObserver(() => chart.resize())
     observer.observe(element)
     return () => { observer.disconnect(); chart.dispose() }
-  }, [dayNightSchedule, language, metric, range, series, target])
+  }, [dayNightSchedule, eventTime, language, metric, range, series, target, timeBounds])
   return <div className="nc-trends-chart-shell">
     <div className="nc-trends-chart" ref={ref} role="img" aria-label={`${metric.label}, ${range} trend`} />
-    {chartTimeExtent && modeNodes.length ? <ModeTransitionMarkers records={modeRecords} nodes={modeNodes} from={chartTimeExtent[0]} to={chartTimeExtent[1]} lithuanian={lithuanian} locale={locale} /> : null}
+    {modeNodes.length ? <ModeTransitionMarkers records={modeRecords} nodes={modeNodes} from={timeBounds[0]} to={timeBounds[1]} lithuanian={lithuanian} locale={locale} /> : null}
   </div>
 }
 
-function MultiMetricChart({ items, range, dayNightSchedule }: { items: MetricChartInput[]; range: RangeKey; dayNightSchedule?: TrendDayNightSchedule }) {
+function MultiMetricChart({ items, range, timeBounds, dayNightSchedule, eventTime }: { items: MetricChartInput[]; range: RangeKey; timeBounds: readonly [number, number]; dayNightSchedule?: TrendDayNightSchedule; eventTime?: string }) {
   const ref = useRef<HTMLDivElement>(null)
   const [renderFailed, setRenderFailed] = useState(false)
   const { language } = useInterfaceLanguage()
@@ -621,8 +636,10 @@ function MultiMetricChart({ items, range, dayNightSchedule }: { items: MetricCha
         series: [{ name: item.metric.label, color: item.color, points: item.points }],
         target: item.target,
         rangeKey: range,
+        timeBounds,
         stepMinutes: rangeConfig[range].stepMinutes,
         dayNightSchedule,
+        eventTime,
       })
       if (!singleChart) return
       const singleObserver = new ResizeObserver(() => singleChart.resize())
@@ -636,14 +653,10 @@ function MultiMetricChart({ items, range, dayNightSchedule }: { items: MetricCha
     echarts.getInstanceByDom?.(ref.current)?.dispose()
     const chart = echarts.init(ref.current)
     const stacked = visibleItems.length > 2
-    const timestamps = visibleItems.flatMap((item) =>
-      item.points.flatMap(point => point.rawMaximum ? [Date.parse(point.observedAt), Date.parse(point.rawMaximum.observedAt)] : [Date.parse(point.observedAt)]).filter(Number.isFinite),
-    )
-    const timestampExtent = finiteExtent(timestamps)
-    const nightAreas = dayNightSchedule && timestampExtent
+    const nightAreas = dayNightSchedule
       ? nightMarkAreaData(buildNightIntervals(
-          timestampExtent[0],
-          timestampExtent[1],
+          timeBounds[0],
+          timeBounds[1],
           dayNightSchedule,
         ))
       : []
@@ -675,7 +688,8 @@ function MultiMetricChart({ items, range, dayNightSchedule }: { items: MetricCha
     const timeAxis = (index: number) => ({
       type: 'time',
       gridIndex: stacked ? index : 0,
-      max: timestampExtent && timestampExtent[1] > timestampExtent[0] ? timestampExtent[1] : undefined,
+      min: timeBounds[0],
+      max: timeBounds[1],
       boundaryGap: false,
       name: !stacked || index === visibleItems.length - 1 ? `Time (${range})` : '',
       nameLocation: 'middle',
@@ -705,6 +719,17 @@ function MultiMetricChart({ items, range, dayNightSchedule }: { items: MetricCha
       },
       tooltip: {
         trigger: 'axis',
+        formatter: (raw: unknown) => {
+          const [first] = Array.isArray(raw) ? raw : [raw]
+          const time = Number(first?.axisValue ?? first?.value?.[0])
+          if (!Number.isFinite(time)) return ''
+          const stamp = new Date(time).toLocaleString(language === 'lt' ? 'lt-LT' : 'en-GB', { dateStyle: 'short', timeStyle: 'short' })
+          const escape = (value: string) => value.replaceAll('&','&amp;').replaceAll('<','&lt;').replaceAll('>','&gt;')
+          return [stamp, ...visibleItems.map(({metric, points}) => {
+            const value = points.find(point => Date.parse(point.observedAt) === time)?.value
+            return `${escape(tx(metric.label))}: ${Number.isFinite(value) ? `${format(value!, metric)} ${escape(metric.unit)}` : '—'}`
+          })].join('<br>')
+        },
         confine: true,
         backgroundColor: 'rgba(37, 43, 41, .97)',
         borderColor: 'rgba(255, 255, 255, .22)',
@@ -718,7 +743,7 @@ function MultiMetricChart({ items, range, dayNightSchedule }: { items: MetricCha
       yAxis: visibleItems.map(axisStyle),
       series: visibleItems.map((item, index) => {
         const peak = item.points.find(point => point.rawMaximum)?.rawMaximum
-        const rightHalf = Boolean(peak && timestampExtent && Date.parse(peak.observedAt) >= (timestampExtent[0] + timestampExtent[1]) / 2)
+        const rightHalf = Boolean(peak && Date.parse(peak.observedAt) >= (timeBounds[0] + timeBounds[1]) / 2)
         const areas = [
           ...(stacked || index === 0 ? nightAreas : []),
           ...(item.target
@@ -733,17 +758,19 @@ function MultiMetricChart({ items, range, dayNightSchedule }: { items: MetricCha
           type: 'line',
           xAxisIndex: stacked ? index : 0,
           yAxisIndex: index,
-          showSymbol: item.points.filter(point => Number.isFinite(point.value)).length === 1,
+          showSymbol: item.points.filter(point => Number.isFinite(point.value)).length <= 12,
           smooth: false,
           connectNulls: false,
           animation: false,
           lineStyle: { width: 2, cap: 'round', join: 'round' },
           emphasis: { focus: 'series' },
           tooltip: { valueFormatter: (value: unknown) => `${format(Number(value), item.metric)} ${item.metric.unit}` },
-          data: item.points.map((point) => [new Date(point.observedAt).getTime(), Number.isFinite(point.value) ? point.value : null]),
+          data: withTrendGaps(item.points.map((point): [number, number | null] => [
+            Math.max(Date.parse(point.observedAt), timeBounds[0]), Number.isFinite(point.value) ? point.value : null,
+          ]), rangeConfig[range].stepMinutes),
           markPoint: maximumMarker(peak, item.metric, item.color, rightHalf),
           markArea: areas.length ? { silent: true, data: areas } : undefined,
-          markLine: item.target ? {
+          markLine: item.target || (eventTime && (stacked || index === 0)) ? {
             silent: true,
             symbol: ['none', 'none'],
             lineStyle: { color: item.color, width: 1, type: 'dashed', opacity: .65 },
@@ -754,7 +781,10 @@ function MultiMetricChart({ items, range, dayNightSchedule }: { items: MetricCha
               fontSize: 10,
               formatter: (parameters: JsonRecord) => `${format(Number(parameters.value), item.metric)} ${item.metric.unit}`,
             },
-            data: [{ yAxis: item.target[0] }, { yAxis: item.target[1] }],
+            data: [
+              ...(item.target ? [{ yAxis: item.target[0] }, { yAxis: item.target[1] }] : []),
+              ...(eventTime && (stacked || index === 0) ? [{ xAxis: Date.parse(eventTime), lineStyle: {color:'#a34c1a',width:2}, label:{show:index === 0, formatter:tx('Sensor event')} }] : []),
+            ],
           } : undefined,
         }
       }),
@@ -769,7 +799,7 @@ function MultiMetricChart({ items, range, dayNightSchedule }: { items: MetricCha
       console.error('[trends-chart] multi-metric chart failed', error)
       queueMicrotask(() => setRenderFailed(true))
     }
-  }, [dayNightSchedule, items, language, range])
+  }, [dayNightSchedule, eventTime, items, language, range, timeBounds])
   if (renderFailed) return <div className="nc-trends-empty" data-state="error" role="alert"><i className="fa-solid fa-triangle-exclamation" /><strong>{tx("Chart could not be rendered")}</strong><span>{tx("Change the parameter selection or refresh to try again.")}</span></div>
   return <div className="nc-trends-chart nc-trends-multi-chart" ref={ref} role="img" aria-label={`${items.map((item) => item.metric.label).join(', ')}, ${range} trend`} />
 }
@@ -783,6 +813,7 @@ export default function TrendsWorkspace() {
 function TrendWorkspaceView({ focusedId }: { focusedId: string }) {
   const [inventoryLoaded, setInventoryLoaded] = useState(false)
   const location = useLocation()
+  const navigate = useNavigate()
   const { language } = useInterfaceLanguage()
   const lithuanian = language === 'lt'
   const locale = lithuanian ? 'lt-LT' : 'en-GB'
@@ -791,6 +822,7 @@ function TrendWorkspaceView({ focusedId }: { focusedId: string }) {
   const linkedArea = query.get('area') || ''
   const linkedSection = query.get('section') || ''
   const linkedMetric = metrics.find(item => item.key === query.get('metric'))?.key
+  const linkedRange = (Object.keys(rangeConfig) as RangeKey[]).find(key => key === query.get('range'))
   const [stored] = useState(() => loadStoredSelection())
   const [sections, setSections] = useState<Section[]>([])
   const [nodes, setNodes] = useState<NodeOption[]>([])
@@ -801,7 +833,7 @@ function TrendWorkspaceView({ focusedId }: { focusedId: string }) {
   const [secondaryMetricKeys, setSecondaryMetricKeys] = useState<string[]>(
     !linkedMetric && Array.isArray(stored.secondaryMetricKeys) ? stored.secondaryMetricKeys.map(String).slice(0, 2) : [],
   )
-  const [range, setRange] = useState<RangeKey>(['24h', '7d', '14d', '30d'].includes(stored.range) ? stored.range : '24h')
+  const [range, setRange] = useState<RangeKey>(linkedRange || (['24h', '7d', '14d', '30d'].includes(stored.range) ? stored.range : '24h'))
   const [scope, setScope] = useState<TrendScope>(Boolean(focusedId) || (!linkedMetric && stored.scope === 'nodes') ? 'nodes' : 'section')
   const [recentSectionIds, setRecentSectionIds] = useState<string[]>(Array.isArray(stored.recentSectionIds) ? stored.recentSectionIds.map(String).slice(0, 5) : [])
   const [compare, setCompare] = useState(false)
@@ -812,6 +844,8 @@ function TrendWorkspaceView({ focusedId }: { focusedId: string }) {
   const [showSectionAggregate, setShowSectionAggregate] = useState(!focusedId && stored.showSectionAggregate !== false)
   const nodeSelectRef = useRef<HTMLDetailsElement>(null)
   const [nodeMenuOpen, setNodeMenuOpen] = useState(false)
+  const [nodeQuery, setNodeQuery] = useState('')
+  const sectionMetric = useRef<string | null>(null)
   const [trendNodeMap, setTrendNodeMap] = useState<TrendNodeMapState>({ areaId: '', status: 'empty', configured: false, ratio: 1.8, nodes: [], objects: [], error: '' })
   const trendNodeMapAreaRef = useRef('')
   const [nodeSeries, setNodeSeries] = useState<ChartInput[]>([])
@@ -830,21 +864,40 @@ function TrendWorkspaceView({ focusedId }: { focusedId: string }) {
   const [updatedAt, setUpdatedAt] = useState<Date | null>(null)
   const [exportOpen, setExportOpen] = useState(false)
   const [exportRange, setExportRange] = useState<RangeKey>(range)
-  const [exportResolution, setExportResolution] = useState<ExportResolution>(range === '24h' ? 'raw' : '60')
+  const [exportResolution, setExportResolution] = useState<ExportResolution>(defaultExportResolution)
+  const [exportFormat, setExportFormat] = useState<'xlsx' | 'csv'>('xlsx')
+  const [exportDiagnostics, setExportDiagnostics] = useState(false)
   const [exportMetricKeys, setExportMetricKeys] = useState<string[]>(() => metrics.map((metric) => metric.key))
   const [exportNodeIds, setExportNodeIds] = useState<string[]>([])
+  const [exportSectionScope, setExportSectionScope] = useState('')
   const [exportMap, setExportMap] = useState<ExportMapState>({ status: 'empty', configured: false, ratio: 1.8, nodes: [], objects: [], error: '' })
   const [exportBusy, setExportBusy] = useState(false)
   const [exportError, setExportError] = useState('')
+  const exportTrigger = useRef<HTMLButtonElement>(null)
+  const exportDialog = useRef<HTMLDialogElement>(null)
+  const chartCard = useRef<HTMLElement>(null)
+  const exportSelection = useRef<{ nodeIds: string[] | null; sectionIds: string[]; metrics: string[] }>({nodeIds: null, sectionIds: [], metrics: []})
+
+  useEffect(() => {
+    if (!exportOpen || !exportDialog.current) return
+    const dialog = exportDialog.current
+    const trigger = exportTrigger.current
+    dialog.showModal()
+    return () => {
+      dialog.close()
+      trigger?.focus()
+    }
+  }, [exportOpen])
 
   const focusedNode = focusedId ? nodes.find(node => node.devEui === focusedId) : undefined
+  const nodeChartsLabel = lithuanian ? 'Jutiklio grafikai' : 'Node charts'
   const selectedSection = focusedId ? sections.find(section => section.id === focusedNode?.sectionId) : sections.find((section) => section.id === sectionId)
     || sections.find((section) => section.areaId === areaId)
     || sections[0]
   const selectedMetric = metrics.find((metric) => metric.key === metricKey) || metrics[0]
   const activeMetricKeys = useMemo(
-    () => [metricKey, ...secondaryMetricKeys.filter((key) => key !== metricKey)].slice(0, 3),
-    [metricKey, secondaryMetricKeys],
+    () => compare || scope === 'nodes' ? [metricKey] : [metricKey, ...secondaryMetricKeys.filter((key) => key !== metricKey)].slice(0, 3),
+    [compare, scope, metricKey, secondaryMetricKeys],
   )
   const metricSelectionKey = activeMetricKeys.join(',')
   const areas = useMemo(() => [...new Map(sections.map((section) => [section.areaId, section.areaName])).entries()], [sections])
@@ -852,39 +905,96 @@ function TrendWorkspaceView({ focusedId }: { focusedId: string }) {
   const displayedAreaId = selectedSection?.areaId || (areaIdExists ? areaId : areas[0]?.[0] || '')
   const displayedAreaSections = sections.filter((section) => section.areaId === displayedAreaId)
   const displayedSectionId = selectedSection?.id || displayedAreaSections[0]?.id || ''
-  const sectionNodes = useMemo(
-    () => nodes.filter((node) => node.sectionId === selectedSection?.id),
-    [nodes, selectedSection?.id],
-  )
+  const historyAreaId = selectedSection?.areaId || ''
+  const [movedInventory, setMovedInventory] = useState<{ areaId: string; range: RangeKey; nodes: MovedNode[] } | null>(null)
+  const movedNodes = movedInventory?.areaId === historyAreaId && movedInventory.range === range ? movedInventory.nodes : null
+  useEffect(() => {
+    if (!historyAreaId) return
+    let active = true
+    const to = new Date()
+    const from = new Date(to.getTime() - rangeConfig[range].hours * 3600000)
+    neurocropApi.getHistoryMovedNodes({ areaId: historyAreaId, from: from.toISOString(), to: to.toISOString() })
+      .then(payload => {
+        if (active) setMovedInventory({ areaId: historyAreaId, range, nodes: (payload as { nodes: MovedNode[] }).nodes })
+      }).catch(() => {
+        if (active) setMovedInventory({ areaId: historyAreaId, range, nodes: [] })
+      })
+    return () => { active = false }
+  }, [historyAreaId, range, refreshToken])
+  const sectionNodes = useMemo(() => {
+    const byId = new Map(nodes.filter(node => node.sectionId === selectedSection?.id).map(node => [node.devEui, node]))
+    movedNodes?.filter(node => node.sectionId === selectedSection?.id).forEach(node => {
+      if (!byId.has(node.devEui)) byId.set(node.devEui, { ...node, transportStatus: 'historical' })
+    })
+    return [...byId.values()]
+  }, [nodes, movedNodes, selectedSection?.id])
+  const historicalMetrics = useMemo(() => {
+    const bySection = new Map<string, Set<string>>()
+    for (const node of movedNodes || []) {
+      const keys = bySection.get(node.sectionId) || new Set<string>()
+      node.metrics.forEach(key => keys.add(key))
+      bySection.set(node.sectionId, keys)
+    }
+    return bySection
+  }, [movedNodes])
+  const chartNodes = sectionNodes.filter(node => node.transportStatus !== 'historical')
   const trendMapSectionNodes = useMemo(
-    () => trendNodeMap.nodes.filter((node) => node.sectionId === selectedSection?.id),
+    () => trendNodeMap.nodes.filter((node) => node.positioned && node.sectionId === selectedSection?.id),
     [selectedSection?.id, trendNodeMap.nodes],
   )
   const sectionNodeKey = sectionNodes.map((node) => node.devEui).join(',')
+  const filteredNodes = sectionNodes.filter(node =>
+    `${node.name} ${node.devEui}`.toLowerCase().includes(nodeQuery.trim().toLowerCase()))
   const contextRetry = focusedId && !inventoryLoaded ? refreshToken : 0
   const historySectionId = selectedSection?.id || ''
   const historyWindow = useMemo(() => createHistoryWindow(historySectionId, range, refreshToken), [historySectionId, range, refreshToken])
-  const ecNodes = focusedId || (scope === 'nodes' && !showSectionAggregate
+  const selectedHistoryNodes = scope === 'nodes'
     ? sectionNodes.filter(node => selectedNodeIds.includes(node.devEui)).map(node => node.devEui).sort().join(',')
-    : '')
-  const [ecHistory, setEcHistory] = useState<{ window: typeof historyWindow; nodes: string; measured: boolean } | null>(null)
+    : ''
+  const [nodeMetricHistory, setNodeMetricHistory] = useState<{ window: typeof historyWindow; nodes: string; keys: string[] | null } | null>(null)
   useEffect(() => {
-    if (!historyWindow.sectionId) return
+    if (!historyWindow.sectionId || !selectedHistoryNodes) return
     let active = true
-    // A probe excluded from crop scoring may still have measured history.
-    Promise.allSettled(ecNodes.split(',').map(id => historyWindow.load('soilEc', id || undefined)))
-      .then(results => {
+    neurocropApi.getNodeHistoryMetrics({ sectionId: historyWindow.sectionId, devEuis: selectedHistoryNodes, ...historyWindow.params })
+      .then((payload) => {
         if (!active) return
-        const measured = results.some(result => result.status === 'fulfilled'
-          && historyPoints(result.value as JsonRecord).some(point => Number.isFinite(point.value)))
-        setEcHistory({ window: historyWindow, nodes: ecNodes, measured })
+        const reported = (payload as JsonRecord).metrics
+        const keys = Array.isArray(reported) ? reported : null
+        setNodeMetricHistory({ window: historyWindow, nodes: selectedHistoryNodes, keys })
+        const firstMeasured = metrics.find(metric => keys?.includes(metric.key))
+        if (firstMeasured) setMetricKey(current => keys?.includes(current) ? current : firstMeasured.key)
+      })
+      .catch(() => {
+        if (active) setNodeMetricHistory({ window: historyWindow, nodes: selectedHistoryNodes, keys: null })
       })
     return () => { active = false }
-  }, [historyWindow, ecNodes])
-  const ecReady = ecHistory?.window === historyWindow && ecHistory.nodes === ecNodes
-  const availableMetrics = metrics.filter(metric => metric.key === 'soilEc'
-    ? (ecReady && ecHistory.measured) || selectedSection?.available.has('soilEc') || activeMetricKeys.includes('soilEc')
-    : selectedSection?.available.has(metric.key))
+  }, [historyWindow, selectedHistoryNodes])
+  const nodeMetricsReady = nodeMetricHistory?.window === historyWindow && nodeMetricHistory.nodes === selectedHistoryNodes
+  const nodeMetricKeys = nodeMetricsReady ? nodeMetricHistory.keys : undefined
+
+  const [ecHistory, setEcHistory] = useState<{ window: typeof historyWindow; measured: boolean } | null>(null)
+  useEffect(() => {
+    if (!historyWindow.sectionId || scope === 'nodes') return
+    let active = true
+    // A probe excluded from crop scoring may still have measured history.
+    historyWindow.load('soilEc')
+      .then(payload => {
+        if (active) setEcHistory({ window: historyWindow, measured: historyPoints(payload as JsonRecord).some(point => Number.isFinite(point.value)) })
+      })
+      .catch(() => { if (active) setEcHistory({ window: historyWindow, measured: false }) })
+    return () => { active = false }
+  }, [historyWindow, scope])
+  const ecReady = ecHistory?.window === historyWindow
+  const availableMetrics = metrics.filter(metric => {
+    if (scope === 'nodes') return nodeMetricKeys === null || nodeMetricKeys?.includes(metric.key)
+    if (metric.key === 'soilEc') return (ecReady && ecHistory.measured) || selectedSection?.available.has('soilEc') || activeMetricKeys.includes('soilEc')
+    return selectedSection?.available.has(metric.key) || historicalMetrics.get(historySectionId)?.has(metric.key)
+  })
+  const comparisonOptions = displayedAreaSections.filter(section =>
+    section.available.has(metricKey) || historicalMetrics.get(section.id)?.has(metricKey) || (section.id === selectedSection?.id && metricKey === 'soilEc' && !!ecHistory?.measured))
+  const rootMetrics = rootPreset.filter(key => availableMetrics.some(metric => metric.key === key)
+    && (key !== 'soilEc' || (ecReady && ecHistory.measured) || selectedSection?.measured.has('soilEc')))
+  const climateMetrics = climatePreset.filter(key => availableMetrics.some(metric => metric.key === key))
   const exportAvailableMetricKeys = useMemo(() => {
     const available = new Set<string>()
     if (exportMap.status === 'ready') {
@@ -963,7 +1073,7 @@ function TrendWorkspaceView({ focusedId }: { focusedId: string }) {
         || nextSections[0]
       setAreaId(initialSection.areaId)
       setSectionId(initialSection.id)
-      if (!linkedMetric && metricKey !== 'soilEc' && !initialSection.available.has(metricKey)) {
+      if (scope === 'section' && !linkedMetric && metricKey !== 'soilEc' && !initialSection.available.has(metricKey)) {
         setMetricKey(metrics.find((metric) => initialSection.available.has(metric.key))?.key || 'airTemp')
       }
       setSecondaryMetricKeys((current) => current.filter((key) => key === 'soilEc' || initialSection.available.has(key)).slice(0, 2))
@@ -1015,15 +1125,36 @@ function TrendWorkspaceView({ focusedId }: { focusedId: string }) {
   useEffect(() => {
     if (!exportOpen || !selectedSection) return
     let active = true
-    neurocropApi.getGreenhouseMap(selectedSection.areaId).then((payload) => {
+    const to = new Date()
+    const from = new Date(to.getTime() - rangeConfig[exportRange].hours * 3600000)
+    Promise.all([
+      neurocropApi.getGreenhouseMap(selectedSection.areaId),
+      neurocropApi.getHistoryMovedNodes({ areaId: selectedSection.areaId, from: from.toISOString(), to: to.toISOString() }),
+    ]).then(([payload, inventory]) => {
       if (!active) return
       const normalized = normalizeExportMap(payload as JsonRecord)
-      const initialNodeIds = normalized.nodes.filter((node) => focusedId ? node.devEui === focusedId : node.sectionId === selectedSection.id).map((node) => node.devEui)
+      const byId = new Map(normalized.nodes.map(node => [node.devEui, node]))
+      for (const sensor of (inventory as { nodes: MovedNode[] }).nodes) {
+        const node = byId.get(sensor.devEui)
+        if (node) {
+          node.historicalSectionIds = [...new Set([...(node.historicalSectionIds || []), sensor.sectionId])]
+          sensor.metrics.forEach(key => node.metrics.add(key))
+        } else {
+          byId.set(sensor.devEui, {
+            devEui: sensor.devEui, name: sensor.name, sectionId: sensor.sectionId, sectionName: sensor.sectionName || '',
+            status: 'historical', left: 0, top: 0, positioned: false, metrics: new Set(sensor.metrics),
+          })
+        }
+      }
+      normalized.nodes = [...byId.values()]
+      const selection = exportSelection.current
+      const initialNodeIds = normalized.nodes.filter((node) => selection.nodeIds
+        ? selection.nodeIds.includes(node.devEui) : selection.sectionIds.some(id => exportNodeInSection(node, id))).map((node) => node.devEui)
       const initialMetrics = new Set<string>()
       normalized.nodes.filter((node) => initialNodeIds.includes(node.devEui)).forEach((node) => node.metrics.forEach((key) => initialMetrics.add(key)))
       setExportMap({ ...normalized, status: 'ready', error: '' })
       setExportNodeIds(initialNodeIds)
-      setExportMetricKeys(metrics.map((metric) => metric.key).filter((key) => initialMetrics.has(key)))
+      setExportMetricKeys(selection.metrics.filter(key => initialMetrics.has(key)))
     }).catch((reason) => {
       if (!active) return
       setExportMap({ status: 'error', configured: false, ratio: 1.8, nodes: [], objects: [], error: reason instanceof Error ? reason.message : 'Area map could not be loaded.' })
@@ -1031,7 +1162,7 @@ function TrendWorkspaceView({ focusedId }: { focusedId: string }) {
       setExportMetricKeys([])
     })
     return () => { active = false }
-  }, [exportOpen, selectedSection, focusedId])
+  }, [exportOpen, selectedSection, exportRange])
 
   useEffect(() => {
     if (focusedId || linkedArea || linkedSection) return
@@ -1135,7 +1266,7 @@ function TrendWorkspaceView({ focusedId }: { focusedId: string }) {
     return () => { active = false }
   // metricSelectionKey intentionally represents the complete ordered metric selection.
   // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [compare, metricKey, metricSelectionKey, historyWindow, focusedId, scope, selectedSection])
+  }, [compare, metricKey, metricSelectionKey, historyWindow, focusedId, scope, selectedSection, selectedNodeIds.length])
 
   useEffect(() => {
     if (focusedId || !selectedSection) return
@@ -1165,9 +1296,6 @@ function TrendWorkspaceView({ focusedId }: { focusedId: string }) {
       })
       return
     }
-    const config = rangeConfig[range]
-    const to = new Date()
-    const from = new Date(to.getTime() - config.hours * 60 * 60 * 1000)
     let active = true
     queueMicrotask(() => {
       if (!active) return
@@ -1180,9 +1308,7 @@ function TrendWorkspaceView({ focusedId }: { focusedId: string }) {
       metric: metricKey,
       sectionIds: comparisonIds.join(','),
       includeMaximum: 'true',
-      from: from.toISOString(),
-      to: to.toISOString(),
-      stepMinutes: config.stepMinutes,
+      ...historyWindow.params,
     }).then((payload) => {
       if (!active) return
       const series = arrays(payload as JsonRecord, ['series']).map((item, index) => ({
@@ -1200,11 +1326,11 @@ function TrendWorkspaceView({ focusedId }: { focusedId: string }) {
       setComparisonError(reason instanceof Error ? reason.message : 'Section comparison could not be loaded.')
     })
     return () => { active = false }
-  }, [compare, comparisonIds, metricKey, range, selectedSection])
+  }, [compare, comparisonIds, metricKey, historyWindow, selectedSection])
 
   useEffect(() => {
-    if (!selectedSection) return
-    const eligible = sections.filter((section) => section.areaId === selectedSection.areaId && (section.available.has(metricKey) || (section.id === selectedSection.id && metricKey === 'soilEc')))
+    if (!compare || !selectedSection) return
+    const eligible = sections.filter((section) => section.areaId === selectedSection.areaId && (section.available.has(metricKey) || historicalMetrics.get(section.id)?.has(metricKey) || (section.id === selectedSection.id && metricKey === 'soilEc')))
     let active = true
     queueMicrotask(() => {
       if (!active) return
@@ -1216,7 +1342,7 @@ function TrendWorkspaceView({ focusedId }: { focusedId: string }) {
       })
     })
     return () => { active = false }
-  }, [metricKey, sections, selectedSection])
+  }, [compare, metricKey, sections, selectedSection, historicalMetrics])
 
   useEffect(() => {
     if (scope !== 'nodes') {
@@ -1231,7 +1357,6 @@ function TrendWorkspaceView({ focusedId }: { focusedId: string }) {
     const eligibleIds = sectionNodes.map((node) => node.devEui)
     queueMicrotask(() => {
       setCompare(false)
-      setSecondaryMetricKeys([])
       setSelectedNodeIds((current) => {
         const valid = current.filter((id) => eligibleIds.includes(id)).slice(0, 5)
         return valid
@@ -1322,9 +1447,17 @@ function TrendWorkspaceView({ focusedId }: { focusedId: string }) {
     ? Math.min(100, Math.max(0, Math.round(optimalMinutes / expectedMinutes * 100)))
     : null
   const coveragePct = expectedMinutes ? Math.min(100, Math.round(coveredMinutes / expectedMinutes * 100)) : null
+  const outsidePct = target && expectedMinutes ? Math.max(0, Math.round((coveredMinutes - optimalMinutes) / expectedMinutes * 100)) : null
+  const recentPoint = [...points].reverse().find(point => Number.isFinite(point.value))
+  const chartInterval = aggregationLabel(rangeConfig[range].stepMinutes, metricKey)
   const showSingleSectionAnalysis = scope === 'section' && !compare && activeMetricKeys.length === 1
   const showMeasuredConclusion = showSingleSectionAnalysis && Boolean(target) && points.length >= 6 && coveragePct !== null && coveragePct >= 50
-  const events = Array.isArray(analytics?.events) ? analytics.events.filter((event: JsonRecord) => !focusedId || text(event.devEui || event.dev_eui).toLowerCase() === focusedId).slice(-6).reverse() : []
+  const matchingEvents = compare ? [] : Array.isArray(analytics?.events) ? analytics.events.filter((event: JsonRecord) =>
+    scope !== 'nodes' || selectedNodeIds.includes(text(event.devEui || event.dev_eui).toLowerCase())) : []
+  const events = matchingEvents.slice(-6).reverse()
+  const [selectedEvent, setSelectedEvent] = useState<{ at: string; chart: string } | null>(null)
+  const eventChart = JSON.stringify([selectedSection?.id, metricSelectionKey, range, refreshToken, scope, compare, selectedNodeIds])
+  const eventTime = selectedEvent?.chart === eventChart ? selectedEvent.at : undefined
   const reportingModes = reportingModeRecords(analytics)
   const selectedModeNodes = sectionNodes.filter((node) => selectedNodeIds.includes(node.devEui)).slice(0, 5)
   const reportingModeFrom = text(analytics?.from)
@@ -1375,6 +1508,8 @@ function TrendWorkspaceView({ focusedId }: { focusedId: string }) {
     }
   }), [activeMetricKeys, metricHistories, profiles, selectedSection?.profileId])
   function activateSection(section: Section, remember: boolean) {
+    if (section.id === selectedSection?.id) return
+    sectionMetric.current = null
     const nextMetricKey = metricKey === 'soilEc' || section.available.has(metricKey)
       ? metricKey
       : metrics.find((metric) => section.available.has(metric.key))?.key || metricKey
@@ -1385,6 +1520,7 @@ function TrendWorkspaceView({ focusedId }: { focusedId: string }) {
     if (nextMetricKey !== metricKey) setMetricKey(nextMetricKey)
     setSecondaryMetricKeys((current) => current.filter((key) => (key === 'soilEc' || section.available.has(key)) && key !== nextMetricKey).slice(0, 2))
     setSelectedNodeIds([])
+    setNodeQuery('')
     setShowSectionAggregate(true)
     setScope('section')
     setCompare(false)
@@ -1403,7 +1539,8 @@ function TrendWorkspaceView({ focusedId }: { focusedId: string }) {
   }
 
   function changeArea(nextAreaId: string) {
-    const firstSection = sections.find((section) => section.areaId === nextAreaId)
+    const firstSection = recentSectionIds.map(id => sections.find(section => section.id === id && section.areaId === nextAreaId)).find(Boolean)
+      || sections.find((section) => section.areaId === nextAreaId)
     if (firstSection) activateSection(firstSection, false)
   }
 
@@ -1417,7 +1554,6 @@ function TrendWorkspaceView({ focusedId }: { focusedId: string }) {
     const selectedKeys = activeMetricKeys
     if (compare || scope === 'nodes') {
       setMetricKey(nextMetricKey)
-      setSecondaryMetricKeys([])
       return
     }
     if (selectedKeys.includes(nextMetricKey)) {
@@ -1444,32 +1580,51 @@ function TrendWorkspaceView({ focusedId }: { focusedId: string }) {
       : [...current, id].slice(0, 6))
   }
 
+  function showAverage() {
+    setCompare(false)
+    setScope('section')
+    if (sectionMetric.current) setMetricKey(sectionMetric.current)
+    sectionMetric.current = null
+  }
+
+  function showNodes(ids: string[]) {
+    setSelectedNodeIds(ids)
+    if (!ids.length) {
+      showAverage()
+      return
+    }
+    if (!compare && scope === 'section') sectionMetric.current = metricKey
+    setCompare(false)
+    setScope('nodes')
+  }
+
+  function showComparison() {
+    if (compare) {
+      showAverage()
+      return
+    }
+    if (displayedAreaSections.length < 2) return
+    if (scope === 'section') sectionMetric.current = metricKey
+    setScope('section')
+    setCompare(true)
+    nodeSelectRef.current?.removeAttribute('open')
+  }
+
   function toggleNode(devEui: string) {
     const next = selectedNodeIds.includes(devEui)
       ? selectedNodeIds.filter((id) => id !== devEui)
       : selectedNodeIds.length < 5 ? [...selectedNodeIds, devEui] : selectedNodeIds
-    setSelectedNodeIds(next)
-    setScope(next.length ? 'nodes' : 'section')
-    if (next.length) {
-      setCompare(false)
-      setSecondaryMetricKeys([])
-    }
+    showNodes(next)
   }
 
   function selectAllNodes() {
-    const next = sectionNodes.slice(0, 5).map((node) => node.devEui)
-    setSelectedNodeIds(next)
-    setScope(next.length ? 'nodes' : 'section')
-    if (next.length) {
-      setCompare(false)
-      setSecondaryMetricKeys([])
-    }
+    showNodes([...new Set([...selectedNodeIds, ...filteredNodes.map(node => node.devEui)])].slice(0, 5))
   }
 
   function clearNodes() {
     setSelectedNodeIds([])
     setShowSectionAggregate(true)
-    setScope('section')
+    showAverage()
   }
 
   function chooseExportNodes(nextIds: string[], resetMetrics = false) {
@@ -1477,6 +1632,10 @@ function TrendWorkspaceView({ focusedId }: { focusedId: string }) {
     const available = new Set<string>()
     exportMap.nodes.filter((node) => uniqueIds.includes(node.devEui)).forEach((node) => node.metrics.forEach((key) => available.add(key)))
     const availableKeys = metrics.map((metric) => metric.key).filter((key) => available.has(key))
+    if (exportSectionScope && uniqueIds.some(id => exportMap.nodes.some(node => node.devEui === id && !exportNodeInSection(node, exportSectionScope)))) {
+      setExportSectionScope('')
+    }
+    exportSelection.current.nodeIds = uniqueIds
     setExportNodeIds(uniqueIds)
     setExportMetricKeys((current) => resetMetrics || !exportNodeIds.length ? availableKeys : current.filter((key) => available.has(key)))
   }
@@ -1489,16 +1648,22 @@ function TrendWorkspaceView({ focusedId }: { focusedId: string }) {
 
   function openExport() {
     if (!selectedSection) return
+    exportSelection.current = {
+      nodeIds: scope === 'nodes' && (!showSectionAggregate || focusedId) ? selectedNodeIds : null,
+      sectionIds: compare ? comparisonIds : [selectedSection.id],
+      metrics: activeMetricKeys,
+    }
+    setExportSectionScope(compare ? '' : selectedSection.id)
     setExportRange(range)
-    setExportResolution(range === '24h' ? 'raw' : '60')
-    setExportMetricKeys(metrics.map((metric) => metric.key).filter((key) => selectedSection.measured.has(key)))
+    setExportResolution(defaultExportResolution)
+    setExportMetricKeys(activeMetricKeys)
     setExportNodeIds([])
     setExportMap({ status: 'loading', configured: false, ratio: 1.8, nodes: [], objects: [], error: '' })
     setExportError('')
     setExportOpen(true)
   }
 
-  async function exportCsv() {
+  async function exportMeasurements() {
     if (!selectedSection || !exportNodeIds.length || !exportMetricKeys.length || exportBusy) return
     const config = rangeConfig[exportRange]
     const to = new Date()
@@ -1506,17 +1671,19 @@ function TrendWorkspaceView({ focusedId }: { focusedId: string }) {
     setExportBusy(true)
     setExportError('')
     try {
-      await neurocropApi.downloadMeasurementsCsv({
-        areaId: selectedSection.areaId,
+      await neurocropApi.downloadMeasurements({
+        ...(exportSectionScope ? { sectionId: exportSectionScope } : { areaId: selectedSection.areaId }),
         devEuis: exportNodeIds.join(','),
         metrics: exportMetricKeys.join(','),
         resolution: exportResolution,
+        diagnostics: exportDiagnostics ? 'true' : undefined,
+        language: lithuanian ? 'lt' : 'en',
         from: from.toISOString(),
         to: to.toISOString(),
-      })
+      }, exportFormat)
       setExportOpen(false)
     } catch (reason) {
-      setExportError(reason instanceof Error ? reason.message : 'CSV export failed.')
+      setExportError(reason instanceof Error ? reason.message : (lithuanian ? 'Eksportuoti nepavyko.' : 'The export failed.'))
     } finally {
       setExportBusy(false)
     }
@@ -1533,12 +1700,12 @@ function TrendWorkspaceView({ focusedId }: { focusedId: string }) {
 
   return <main className="nc-trends-page" data-focused-node={focusedId || undefined} aria-busy={chartStatus === 'loading'}>
     <header className="nc-trends-head">
-      <div><p>{tx(focusedId ? 'Trends' : 'Historical intelligence')}</p><h1>{focusedNode?.name || tx('Trends')}</h1>
-        <span>{focusedId && selectedSection ? [...new Set([selectedSection.areaName, selectedSection.name])].join(' · ') : tx('See what changed, how long conditions stayed outside target, and whether intervention is working.')}</span></div>
+      <div><h1>{focusedNode?.name || tx('Trends')}</h1>
+        {focusedId && selectedSection && <span>{[...new Set([selectedSection.areaName, selectedSection.name])].join(' · ')}</span>}</div>
       <div className="nc-trends-head-actions">
         {focusedId && <Link to="/history" className="nc-node-data-reset">{tx("All trends")}</Link>}
         <button type="button" onClick={() => setRefreshToken((value) => value + 1)}><i className="fa-solid fa-rotate" />{tx("Refresh")}</button>
-        <button type="button" className="primary" onClick={openExport} disabled={!selectedSection}><i className="fa-solid fa-download" />{tx("Export CSV")}</button>
+        <button ref={exportTrigger} type="button" className="primary" onClick={openExport} disabled={!selectedSection}><i className="fa-solid fa-download" />{lithuanian ? 'Eksportuoti' : 'Export'}</button>
       </div>
     </header>
 
@@ -1567,17 +1734,33 @@ function TrendWorkspaceView({ focusedId }: { focusedId: string }) {
             </select>
           : <span className="nc-trends-select-skeleton" aria-label={tx("Preparing Section selection")} />}
       </label>}</>}
-      <div className="nc-trends-range" role="group" aria-label={tx("Trend period")}>{(Object.keys(rangeConfig) as RangeKey[]).map((key) => <button type="button" className={range === key ? 'active' : ''} onClick={() => setRange(key)} key={key}>{key}</button>)}</div>
-      {!focusedId && <><details className="nc-trends-node-select" ref={nodeSelectRef} onToggle={(event) => setNodeMenuOpen(event.currentTarget.open)}>
+      <label className="nc-trends-node-charts">
+        <span>{nodeChartsLabel}</span>
+        <select aria-label={nodeChartsLabel} value={focusedId} disabled={!chartNodes.length} onChange={(event) => {
+          const nextNode = event.target.value
+          const params = new URLSearchParams({ range, ...(nextNode ? { node: nextNode, metric: metricKey } : { area: displayedAreaId, section: displayedSectionId }) })
+          navigate({ pathname: '/history', search: `?${params}` })
+        }}>
+          <option value="">{lithuanian ? 'Pasirinkite jutiklį' : 'Select a node'}</option>
+          {chartNodes.map(node => <option key={node.devEui} value={node.devEui}>{node.name}</option>)}
+        </select>
+      </label>
+      <div className="nc-trends-range" role="group" aria-label={tx("Trend period")}>{(Object.keys(rangeConfig) as RangeKey[]).map((key) => <button type="button" className={range === key ? 'active' : ''} aria-pressed={range === key} onClick={() => setRange(key)} key={key}>{key}</button>)}</div>
+      {!focusedId && <div className="nc-trends-sources" role="group" aria-label={lithuanian ? 'Duomenų šaltinis' : 'Data source'}>
+        <button type="button" className="nc-trends-compare-toggle" aria-pressed={!compare && scope === 'section'} onClick={() => { showAverage(); nodeSelectRef.current?.removeAttribute('open') }}>{lithuanian ? 'Zonos / grupės suvestinė' : 'Area / group summary'}</button>
+        <details className="nc-trends-node-select" ref={nodeSelectRef} onToggle={(event) => {
+          setNodeMenuOpen(event.currentTarget.open)
+          if (event.currentTarget.open && selectedNodeIds.length && (compare || scope !== 'nodes')) showNodes(selectedNodeIds)
+        }}>
         <summary>
-          <span><small>{tx("Displayed data")}</small><strong>{selectedNodeIds.length ? showSectionAggregate ? `${tx("Area / group")} + ${selectedNodeIds.length} ${tx("Nodes")}` : `${selectedNodeIds.length} ${tx("Nodes")}` : tx("Section only")}</strong></span>
+          <strong>{lithuanian ? 'Jutikliai' : 'Sensors'}{scope === 'nodes' ? ` · ${selectedNodeIds.length}` : ''}</strong>
           <i className="fa-solid fa-chevron-down" />
         </summary>
         <div className="nc-trends-node-menu">
           <header>
-            <span><strong>{tx("Choose data to display")}</strong><small>{tx("Show the Section aggregate and up to 5 Nodes")}</small></span>
+            <span><strong>{lithuanian ? 'Pasirinkite jutiklius' : 'Choose sensors'}</strong><small>{selectedNodeIds.length} / 5 {lithuanian ? 'pasirinkta' : 'selected'}</small></span>
             <span className="nc-trends-node-menu-actions">
-              <button type="button" onClick={selectAllNodes} disabled={!sectionNodes.length}>{tx("Select all")}</button>
+              <button type="button" onClick={selectAllNodes} disabled={!filteredNodes.length || selectedNodeIds.length >= 5}>{lithuanian ? 'Pasirinkti iki 5' : 'Select up to 5'}</button>
               <button type="button" onClick={clearNodes} disabled={!selectedNodeIds.length}>{tx("Clear")}</button>
             </span>
           </header>
@@ -1588,31 +1771,37 @@ function TrendWorkspaceView({ focusedId }: { focusedId: string }) {
               <span><strong>{tx("Section aggregate")}</strong><small>{tx(showSectionAggregate ? "Shown in chart" : "Hidden from chart")}</small></span>
               <i className="fa-solid fa-check nc-trends-node-check" />
             </label>
+            <input className="nc-trends-node-search" type="search" aria-label={lithuanian ? 'Ieškoti jutiklių' : 'Search sensors'} placeholder={lithuanian ? 'Ieškoti jutiklių…' : 'Search sensors…'} value={nodeQuery} onChange={event => setNodeQuery(event.target.value)} />
+            {filteredNodes.length ? filteredNodes.map((node) => {
+              const selected = selectedNodeIds.includes(node.devEui)
+              const disabled = !selected && selectedNodeIds.length >= 5
+              return <label key={node.devEui} data-disabled={disabled || undefined}>
+                <input type="checkbox" checked={selected} disabled={disabled} onChange={() => toggleNode(node.devEui)} />
+                <i data-status={node.transportStatus} />
+                <span><strong>{node.name}</strong>{node.transportStatus === 'historical' && <small>{lithuanian ? 'Perkeltas' : 'Moved'}</small>}</span>
+                <i className="fa-solid fa-check nc-trends-node-check" />
+              </label>
+            }) : <p>{nodeQuery ? (lithuanian ? 'Jutiklių nerasta.' : 'No matching sensors.') : tx("No Nodes assigned.")}</p>}
             {trendNodeMap.status === 'loading'
               ? <div className="nc-trends-node-map-message"><i className="fa-solid fa-spinner fa-spin" />{tx("Loading Section map…")}</div>
               : trendNodeMap.status === 'ready' && trendNodeMap.configured && trendMapSectionNodes.length
-                ? <div className="nc-trends-node-map-wrap"><div className="nc-trends-export-map nc-trends-node-map" style={{ aspectRatio: trendNodeMap.ratio }}>
+                ? <details className="nc-trends-node-map-wrap"><summary>{lithuanian ? 'Pasirinkti plane' : 'Choose on plan'}</summary><div className="nc-trends-export-map nc-trends-node-map" style={{ aspectRatio: trendNodeMap.ratio }}>
                     {trendNodeMap.objects.map((object) => <span className="nc-trends-export-map-object" data-type={object.type} style={{ left: `${object.left}%`, top: `${object.top}%`, width: `${object.width}%`, height: `${object.height}%` }} key={object.id}>{object.name}</span>)}
                     {trendMapSectionNodes.map((node) => {
                       const selected = selectedNodeIds.includes(node.devEui)
                       const disabled = !selected && selectedNodeIds.length >= 5
                       return <button type="button" className="nc-trends-export-map-node" data-selected={selected} data-status={node.status} data-disabled={disabled || undefined} disabled={disabled} style={{ left: `${node.left}%`, top: `${node.top}%` }} title={node.name} aria-label={node.name} aria-pressed={selected} onClick={() => toggleNode(node.devEui)} key={node.devEui}><i className="fa-solid fa-microchip" /><span>{node.name}</span></button>
                     })}
-                  </div><small>{tx("Select up to 5 Nodes directly on the map")}</small></div>
-              : sectionNodes.length ? sectionNodes.map((node) => {
-              const selected = selectedNodeIds.includes(node.devEui)
-              const disabled = !selected && selectedNodeIds.length >= 5
-              return <label key={node.devEui} data-disabled={disabled || undefined}>
-                <input type="checkbox" checked={selected} disabled={disabled} onChange={() => toggleNode(node.devEui)} />
-                <i data-status={node.transportStatus} />
-                <span><strong>{node.name}</strong></span>
-                <i className="fa-solid fa-check nc-trends-node-check" />
-              </label>
-            }) : <p>{tx("No Nodes assigned.")}</p>}
+                  </div></details>
+              : null}
           </div>
         </div>
       </details>
-      <button type="button" className={`nc-trends-compare-toggle ${compare ? 'active' : ''}`} onClick={() => { clearNodes(); setCompare((value) => !value) }}><i className="fa-solid fa-code-compare" />{tx("Compare Sections")}</button></>}
+      <button type="button" className="nc-trends-compare-toggle" aria-pressed={compare} disabled={displayedAreaSections.length < 2}
+        title={displayedAreaSections.length < 2 ? (lithuanian ? 'Reikia bent dviejų grupių šioje zonoje.' : 'This area needs at least two groups.') : undefined}
+        onClick={showComparison}>{lithuanian ? 'Grupių palyginimas' : 'Compare groups'}</button>
+      {displayedAreaSections.length < 2 && <small>{lithuanian ? 'Palyginimui reikia 2 grupių' : 'Comparison needs 2 groups'}</small>}
+      </div>}
     </section>
     {scope === 'nodes' && nodeHistoryError ? <p className="nc-trends-node-error" role="alert"><i className="fa-solid fa-triangle-exclamation" />{nodeHistoryError}</p> : null}
 
@@ -1620,33 +1809,53 @@ function TrendWorkspaceView({ focusedId }: { focusedId: string }) {
       <div className="nc-trends-metric-presets">
         <span>{focusedId ? tx('Metric') : scope === 'nodes' ?tx("Select one parameter to compare between nodes") : compare ?tx("Select one parameter for comparison") : lithuanian ? `Pasirinkite iki 3 parametrų · pasirinkta ${activeMetricKeys.length}/3` : `Select up to 3 parameters · ${activeMetricKeys.length}/3 selected`}</span>
         {scope === 'section' && !compare ? <div>
-          <button type="button" onClick={() => applyMetricPreset(['airTemp', 'humidity', 'vpd'])}>{tx("Climate")}</button>
-          <button type="button" disabled={!ecReady} onClick={() => applyMetricPreset(['soilMoisture', 'soilEc', 'ec', 'ph'])}>{tx("Root zone")}</button>
+          <button type="button" disabled={!climateMetrics.length} onClick={() => applyMetricPreset(climateMetrics)}>{tx("Climate")}</button>
+          <button type="button" disabled={!rootMetrics.length} onClick={() => applyMetricPreset(rootMetrics)}>{tx("Root zone")}</button>
+          {!rootMetrics.length && <small>{!ecReady ? (lithuanian ? 'Tikrinamas dirvos EC…' : 'Checking substrate EC…') : (lithuanian ? 'Šakninės zonos duomenų nėra' : 'No root-zone data')}</small>}
         </div> : null}
       </div>
-      <nav className="nc-trends-metrics" aria-label={tx("Metric")}>{(availableMetrics.length ? availableMetrics : metrics.slice(0, 4)).map((metric) => {
+      {scope === 'nodes' && !availableMetrics.length && <span role="status">{tx(nodeMetricsReady ? 'No measurements in the selected period.' : 'Loading…')}</span>}
+      <nav className="nc-trends-metrics" aria-label={tx("Metric")}>{availableMetrics.map((metric) => {
         const selectedIndex = (compare || scope === 'nodes' ? [metricKey] : activeMetricKeys).indexOf(metric.key)
         const selected = selectedIndex >= 0
         const selectionLimitReached = scope === 'section' && !compare && !selected && activeMetricKeys.length >= 3
         return <button type="button" data-active={selected} aria-pressed={selected} disabled={selectionLimitReached} title={selectionLimitReached ? 'Remove a selected parameter before adding another.' : undefined} onClick={() => toggleMetric(metric.key)} key={metric.key}>
           <i className={`fa-solid ${metric.icon}`} />
           <span>{tx(metric.short)}</span>
-          {selected ? <b>{selectedIndex + 1}</b> : null}
+          {selected && activeMetricKeys.length > 1 ? <b>{selectedIndex + 1}</b> : null}
+          {!compare && scope === 'section' && selected && status !== 'loading' && !metricHistories[metric.key]?.some(point => Number.isFinite(point.value)) &&
+            <small>{lithuanian ? 'Nėra duomenų' : 'No data'}</small>}
         </button>
       })}</nav>
     </section>
 
-    {compare ? <section className="nc-trends-comparison-picker"><div><strong>{tx("Compare Sections")}</strong><span>{tx("Select 2–6 Sections in")} {selectedSection?.areaName}.</span></div><div>{sections.filter((section) => section.areaId === selectedSection?.areaId && (section.available.has(metricKey) || (section.id === selectedSection?.id && metricKey === 'soilEc'))).map((section) => <label key={section.id}><input type="checkbox" checked={comparisonIds.includes(section.id)} onChange={() => toggleComparison(section.id)} /><span>{section.name}</span></label>)}</div></section> : null}
+    {compare ? <section className="nc-trends-comparison-picker"><div><strong>{lithuanian ? 'Pasirinkite 2–6 grupes' : 'Choose 2–6 groups'}</strong>
+      <span>{comparisonOptions.length < 2 ? (lithuanian ? 'Šiam parametrui reikia bent dviejų grupių su matavimais.' : 'This parameter needs at least two groups with readings.') : `${comparisonIds.length} / 6 ${lithuanian ? 'pasirinkta' : 'selected'}`}</span></div>
+      <div>{comparisonOptions.map(section => <label key={section.id}><input type="checkbox" checked={comparisonIds.includes(section.id)} disabled={!comparisonIds.includes(section.id) && comparisonIds.length >= 6} onChange={() => toggleComparison(section.id)} /><span>{section.name}</span></label>)}</div></section> : null}
     {showSingleSectionAnalysis ? <section className="nc-trends-kpis">
-      <article><small>{tx("Current")}</small><strong>{format(current, selectedMetric)} <em>{selectedMetric.unit}</em></strong><span>{target ? `${lithuanian ? "Tikslas" : "Target"} ${format(target[0], selectedMetric)}–${format(target[1], selectedMetric)} ${selectedMetric.unit}` :tx("Target not configured")}</span></article>
-      <article data-tone={delta === null ? 'neutral' : 'info'}><small>{tx("Period change")}</small><strong>{delta === null ? '—' : `${delta > 0 ? '+' : ''}${format(delta, selectedMetric)}`} <em>{delta === null ? '' : selectedMetric.unit}</em></strong><span>{lithuanian ? (range === "24h" ? "Pastarosios 24 val." : "Pastarosios " + range.slice(0,-1) + " d.") : rangeConfig[range].label}</span></article>
-      <article><small>{tx("Observed range")}</small><strong>{format(minimum, selectedMetric)}–{format(maximum, selectedMetric)} <em>{selectedMetric.unit}</em></strong><span>{tx("Minimum to maximum")}</span></article>
-      <article data-tone={targetPct === null ? 'neutral' : targetPct >= 80 ? 'good' : targetPct >= 50 ? 'watch' : 'critical'}><small>{tx("Time in target")}</small><strong>{targetPct === null ? '—' : `${targetPct}%`}</strong><span>{coveragePct === null ?tx("No coverage result") : `${coveragePct}% ${tx("data coverage")}`}</span></article>
+      <article><small>{lithuanian ? 'Paskutinis intervalas' : 'Latest interval'} · {chartInterval}</small><strong>{format(current, selectedMetric)} <em>{selectedMetric.unit}</em></strong>
+        <span>{recentPoint ? new Date(recentPoint.observedAt).toLocaleString(locale, {dateStyle:'short',timeStyle:'short'}) : (lithuanian ? 'Nėra matavimų' : 'No readings')}</span>
+        <span>{target ? `${lithuanian ? "Tikslas" : "Target"} ${format(target[0], selectedMetric)}–${format(target[1], selectedMetric)} ${selectedMetric.unit}` :tx("Target not configured")}</span></article>
+      <article data-tone={delta === null ? 'neutral' : 'info'}><small>{tx("Period change")}</small><strong>{delta === null ? '—' : `${delta > 0 ? '+' : ''}${format(delta, selectedMetric)}`} <em>{delta === null ? '' : selectedMetric.unit}</em></strong><span>{lithuanian ? 'Paskutinis minus pirmas intervalas' : 'Last interval minus first'}</span></article>
+      <article><small>{lithuanian ? 'Intervalų diapazonas' : 'Interval range'}</small><strong>{minimum === null ? '—' : `${format(minimum, selectedMetric)}–${format(maximum, selectedMetric)}`} <em>{selectedMetric.unit}</em></strong><span>{chartInterval}</span></article>
+      <article data-tone={coveragePct === null || targetPct === null ? 'neutral' : coveragePct < 50 ? 'watch' : targetPct >= 80 ? 'good' : 'watch'}>
+        <small>{coveragePct !== null && coveragePct < 50 ? (lithuanian ? 'Ribota duomenų aprėptis' : 'Limited data coverage') : tx("Time in target")}</small>
+        <strong>{coveragePct !== null && coveragePct < 50 ? `${coveragePct}%` : targetPct === null ? '—' : `${targetPct}%`}</strong>
+        <span>{!target ? tx("Target not configured") : targetPct === null ? (lithuanian ? 'Nėra aprėpties duomenų' : 'Coverage unavailable') : `${targetPct}% ${lithuanian ? 'ribose' : 'in target'} · ${outsidePct}% ${lithuanian ? 'už ribų' : 'outside'}`}</span>
+        {coveragePct !== null && <span>{100 - coveragePct}% {lithuanian ? 'be duomenų' : 'without data'}</span>}
+      </article>
     </section> : null}
 
     <section className="nc-trends-main">
-      <article className="nc-trends-chart-card">
+      <article className="nc-trends-chart-card" ref={chartCard}>
         <header><div><p>{focusedId ? tx('Measured history') : scope === 'nodes' ?tx("Node comparison") : compare ?tx("Section comparison") : activeMetricKeys.length > 1 ?tx("Combined measured history") :tx("Measured history")}</p><h2>{scope === 'nodes' || compare || activeMetricKeys.length === 1 ? tx(selectedMetric.label) : activeMetricKeys.map((key) => metrics.find((metric) => metric.key === key)?.short).filter(Boolean).join(' · ')}</h2><span>{selectedSection?.areaName} · {focusedNode ? focusedNode.name : scope === 'nodes' ? showSectionAggregate ? `${selectedSection?.name} · ${selectedAggregationKey === 'section peak' ? tx('Section peak') : tx('Section average')} + ${selectedNodeIds.length} ${tx('Nodes')}` : `${selectedNodeIds.length} ${tx('Nodes')}` : compare ? `${comparisonIds.length} ${tx('Sections')} · ${tx('one parameter')}` : selectedSection?.name}</span></div><span className="nc-trends-updated">{chartStatus === 'loading' ?tx("Loading…") : updatedAt ? `${lithuanian ? 'Atnaujinta' : 'Updated'} ${updatedAt.toLocaleTimeString(locale, { hour: '2-digit', minute: '2-digit' })}` :tx("Not updated")}</span></header>
+        {chartStatus === 'ready' && <div className="nc-trends-chart-key">
+          <strong>{[...new Set(activeMetricKeys.map(key => aggregationLabel(rangeConfig[range].stepMinutes, key)))].join(' · ')}</strong>
+          <span>{tx('MAX marks the highest individual reading in the selected period.')}</span>
+          {activeMetricKeys.length === 1 && scope === 'section' && !compare && <span>{lithuanian ? 'MIN – mažiausia intervalo reikšmė.' : 'MIN is the lowest interval value.'}</span>}
+          {chartDayNightSchedule && <span className="nc-trends-night-key">{lithuanian ? 'Nakties laikas' : 'Night hours'}</span>}
+          {eventTime && <button type="button" onClick={() => setSelectedEvent(null)}>{lithuanian ? 'Pašalinti įvykio žymą' : 'Clear event marker'}</button>}
+        </div>}
         {showMeasuredConclusion ? <div className="nc-trends-chart-conclusion" data-tone={summary.tone}>
           <span>{tx("Measured conclusion")}</span>
           <strong>{summary.title}</strong>
@@ -1654,14 +1863,13 @@ function TrendWorkspaceView({ focusedId }: { focusedId: string }) {
         </div> : null}
         {selectedSection && chartStatus === 'ready'
           ? scope === 'nodes'
-            ? <TrendChartErrorBoundary key={`${selectedSection.id}-${metricSelectionKey}-${range}-${refreshToken}-nodes`}><TrendChart series={chartSeries} metric={selectedMetric} target={chartTarget} range={range} dayNightSchedule={chartDayNightSchedule} modeRecords={reportingModes} modeNodes={selectedModeNodes} lithuanian={lithuanian} locale={locale} /></TrendChartErrorBoundary>
+            ? <TrendChartErrorBoundary key={`${selectedSection.id}-${metricSelectionKey}-${range}-${refreshToken}-nodes`}><TrendChart series={chartSeries} metric={selectedMetric} target={chartTarget} range={range} timeBounds={historyWindow.timeBounds} dayNightSchedule={chartDayNightSchedule} eventTime={eventTime} modeRecords={reportingModes} modeNodes={selectedModeNodes} lithuanian={lithuanian} locale={locale} /></TrendChartErrorBoundary>
             : compare
-            ? <TrendChartErrorBoundary key={`${selectedSection.id}-${metricSelectionKey}-${range}-${refreshToken}-compare`}><TrendChart series={chartSeries} metric={selectedMetric} target={chartTarget} range={range} dayNightSchedule={chartDayNightSchedule} /></TrendChartErrorBoundary>
+            ? <TrendChartErrorBoundary key={`${selectedSection.id}-${metricSelectionKey}-${range}-${refreshToken}-compare`}><TrendChart series={chartSeries} metric={selectedMetric} target={chartTarget} range={range} timeBounds={historyWindow.timeBounds} dayNightSchedule={chartDayNightSchedule} eventTime={eventTime} /></TrendChartErrorBoundary>
             : activeMetricKeys.length > 1
-              ? <TrendChartErrorBoundary key={`${selectedSection.id}-${metricSelectionKey}-${range}-${refreshToken}`}><MultiMetricChart items={metricChartItems} range={range} dayNightSchedule={dayNightSchedule} /></TrendChartErrorBoundary>
-              : <TrendChartErrorBoundary key={`${selectedSection.id}-${metricSelectionKey}-${range}-${refreshToken}-single`}><TrendChart series={chartSeries} metric={selectedMetric} target={chartTarget} range={range} dayNightSchedule={chartDayNightSchedule} /></TrendChartErrorBoundary>
+              ? <TrendChartErrorBoundary key={`${selectedSection.id}-${metricSelectionKey}-${range}-${refreshToken}`}><MultiMetricChart items={metricChartItems} range={range} timeBounds={historyWindow.timeBounds} dayNightSchedule={dayNightSchedule} eventTime={eventTime} /></TrendChartErrorBoundary>
+              : <TrendChartErrorBoundary key={`${selectedSection.id}-${metricSelectionKey}-${range}-${refreshToken}-single`}><TrendChart series={chartSeries} metric={selectedMetric} target={chartTarget} range={range} timeBounds={historyWindow.timeBounds} dayNightSchedule={chartDayNightSchedule} eventTime={eventTime} /></TrendChartErrorBoundary>
           : <div className="nc-trends-empty" data-state={chartStatus}><i className={`fa-solid ${chartStatus === 'loading' ? 'fa-spinner fa-spin' : chartStatus === 'error' ? 'fa-triangle-exclamation' : 'fa-chart-line'}`} /><strong>{chartEmptyTitle}</strong><span>{chartEmptyDetail}</span></div>}
-        {chartStatus === 'ready' && <p className="nc-trend-preview-note">{tx('MAX marks the highest individual reading in the selected period.')}</p>}
         {scope === 'nodes' && chartStatus === 'ready' && reportingModeFrom && reportingModeTo
           ? <ReportingModeTimeline records={reportingModes} nodes={selectedModeNodes} from={reportingModeFrom} to={reportingModeTo} lithuanian={lithuanian} locale={locale} />
           : null}
@@ -1670,37 +1878,65 @@ function TrendWorkspaceView({ focusedId }: { focusedId: string }) {
 
     <section className="nc-trends-lower" data-single={!showSingleSectionAnalysis || undefined}>
       {showSingleSectionAnalysis ? <article className="nc-trends-target-card">
-        <header><div><p>{tx("Condition distribution")}</p><h2>{tx("Where the selected period went")}</h2></div><span>{rangeConfig[range].label}</span></header>
-        <div className="nc-trends-distribution">
+        <header><h2>{lithuanian ? 'Laikas pagal būklę' : 'Time by condition'}</h2><span>{tx(rangeConfig[range].label)}</span></header>
+        {!target || !expectedMinutes ? <p className="nc-trends-distribution-empty">{!target ? tx('Target not configured') : (lithuanian ? 'Laiko aprėptis nepasiekiama.' : 'Time coverage unavailable.')}</p> : <div className="nc-trends-distribution">
           {(['optimal', 'warning', 'critical', 'unavailable'] as const).map((key) => {
             const minutes = number(timeInTarget[key]) || 0
             const percentage = expectedMinutes ? Math.round(minutes / expectedMinutes * 100) : 0
-            return <div data-state={key} key={key}><span><i />{key === 'optimal' ?tx("In target") : key === 'unavailable' ?tx("No data") : key[0].toUpperCase() + key.slice(1)}</span><strong>{percentage}%</strong><small>{Math.round(minutes / 60)} h</small><em style={{ width: `${percentage}%` }} /></div>
+            return <div data-state={key} key={key}><span><i />{key === 'optimal' ?tx("In target") : key === 'unavailable' ?tx("No data") : tx(key === 'warning' ? 'Warning' : 'Critical')}</span><strong>{percentage}%</strong><small>{minutes < 60 ? `${Math.round(minutes)} min` : `${new Intl.NumberFormat(locale,{maximumFractionDigits:1}).format(minutes / 60)} ${lithuanian ? 'val.' : 'h'}`}</small><em style={{ width: `${percentage}%` }} /></div>
           })}
-        </div>
+        </div>}
       </article> : null}
-      <article className="nc-trends-events">
-        <header><div><p>{tx("Sensor timeline")}</p><h2>{tx("Events in this period")}</h2></div><span>{events.length} {tx("detected")}</span></header>
+      {!compare && <article className="nc-trends-events">
+        <header><div><h2>{tx("Events in this period")}</h2><p>{scope === 'nodes' ? focusedNode?.name || (lithuanian ? 'Pasirinkti jutikliai' : 'Selected sensors') : selectedSection?.name}</p></div><span>{matchingEvents.length > events.length ? (lithuanian ? 'Rodomi 6 naujausi' : 'Showing latest 6') : `${events.length} ${tx('detected')}`}</span></header>
         <div>{events.length ? events.map((event: JsonRecord, index: number) => {
           const devEui = text(event.devEui).toLowerCase()
           const nodeName = eventNodeNames.get(devEui) || devEui.toUpperCase() || (lithuanian ? 'Nežinomas mazgas' : 'Unknown node')
           const presentation = telemetryEventPresentation(event, nodeName, lithuanian)
-          return <div key={`${event.occurredAt}-${devEui}-${event.type}-${index}`}><i className={`fa-solid ${event.type === 'delivery_gap' ? 'fa-signal' : event.type === 'transmission_failed' ? 'fa-triangle-exclamation' : 'fa-microchip'}`} /><span><strong>{presentation.title}</strong><small>{presentation.detail}</small><small>{event.occurredAt ? new Date(event.occurredAt).toLocaleString(locale) : tx("Time unavailable")}</small></span></div>
+          return <div key={`${event.occurredAt}-${devEui}-${event.type}-${index}`}><i className={`fa-solid ${event.type === 'delivery_gap' ? 'fa-signal' : event.type === 'transmission_failed' ? 'fa-triangle-exclamation' : 'fa-microchip'}`} /><span><strong>{presentation.title}</strong><small>{presentation.detail}</small><small>{event.occurredAt ? new Date(event.occurredAt).toLocaleString(locale) : tx("Time unavailable")}</small>
+            {chartStatus === 'ready' && Number.isFinite(Date.parse(event.occurredAt)) && <button type="button" onClick={() => {
+              setSelectedEvent({at: event.occurredAt, chart: eventChart})
+              chartCard.current?.scrollIntoView({block:'start'})
+            }}>{lithuanian ? 'Rodyti grafike' : 'Show on chart'}</button>}</span></div>
         }) : <div className="nc-trends-no-events"><i className="fa-solid fa-circle-check" /><span><strong>{tx("No device events detected")}</strong><small>{tx("The selected history window contains no reported delivery gaps or transport faults.")}</small></span></div>}</div>
-      </article>
+      </article>}
     </section>
-    {exportOpen && selectedSection ? <ModalPortal><div className="nc-trends-export-backdrop" onMouseDown={(event) => { if (event.target === event.currentTarget && !exportBusy) setExportOpen(false) }}><div className="nc-trends-export-modal" role="dialog" aria-modal="true" aria-labelledby="nc-trends-export-title">
-      <header><div><p>{tx("Data export")}</p><h2 id="nc-trends-export-title">{tx("Export measurements")}</h2><span>{tx("Choose what the CSV file should contain.")}</span></div><button type="button" onClick={() => setExportOpen(false)} disabled={exportBusy} aria-label={tx("Close")}><i className="fa-solid fa-xmark" /></button></header>
-      <section className="nc-trends-export-map-section"><div className="nc-trends-export-section-head"><div><h3>{tx("Scope")}</h3><small>{selectedSection.areaName} · {exportNodeIds.length} of {exportMap.nodes.length} {tx("nodes selected")}</small></div><span><button type="button" disabled={exportMap.status !== 'ready'} onClick={() => chooseExportNodes(exportMap.nodes.filter((node) => node.sectionId === selectedSection.id).map((node) => node.devEui), true)}>{tx("Current Section")}</button><button type="button" disabled={exportMap.status !== 'ready'} onClick={() => chooseExportNodes(exportMap.nodes.map((node) => node.devEui), true)}>{tx("All nodes")}</button><button type="button" disabled={exportMap.status !== 'ready' || !exportNodeIds.length} onClick={() => chooseExportNodes([], true)}>{tx("Clear")}</button></span></div>
-        {exportMap.status === 'loading' ? <div className="nc-trends-export-map-message"><i className="fa-solid fa-spinner fa-spin" />{tx("Loading Area map…")}</div> : exportMap.status === 'error' ? <div className="nc-trends-export-map-message error"><i className="fa-solid fa-triangle-exclamation" />{exportMap.error}</div> : exportMap.nodes.length ? exportMap.configured ? <div className="nc-trends-export-map" style={{ aspectRatio: exportMap.ratio }}>
-          {exportMap.objects.map((object) => <span className="nc-trends-export-map-object" data-type={object.type} style={{ left: `${object.left}%`, top: `${object.top}%`, width: `${object.width}%`, height: `${object.height}%` }} key={object.id}>{object.name}</span>)}
-          {exportMap.nodes.map((node) => <button type="button" className="nc-trends-export-map-node" data-selected={exportNodeIds.includes(node.devEui)} data-status={node.status} style={{ left: `${node.left}%`, top: `${node.top}%` }} title={`${node.name} · ${node.sectionName}`} aria-pressed={exportNodeIds.includes(node.devEui)} onClick={() => toggleExportNode(node.devEui)} key={node.devEui}><i className="fa-solid fa-microchip" /><span>{node.name}</span></button>)}
-        </div> : <div className="nc-trends-export-node-list">{exportMap.nodes.map((node) => <label data-status={node.status} key={node.devEui}><input type="checkbox" checked={exportNodeIds.includes(node.devEui)} onChange={() => toggleExportNode(node.devEui)} /><i className="fa-solid fa-microchip" /><span><strong>{node.name}</strong><small>{node.sectionName}</small></span></label>)}</div> : <div className="nc-trends-export-map-message"><i className="fa-solid fa-circle-info" />{tx("No nodes are assigned to this Area.")}</div>}
+    {exportOpen && selectedSection ? <ModalPortal><dialog ref={exportDialog} className="nc-trends-export-modal" aria-labelledby="nc-trends-export-title"
+      onCancel={event => {event.preventDefault(); if (!exportBusy) setExportOpen(false)}}
+      onClick={event => {
+        if (event.target !== event.currentTarget || exportBusy) return
+        const bounds = event.currentTarget.getBoundingClientRect()
+        if (event.clientX < bounds.left || event.clientX > bounds.right || event.clientY < bounds.top || event.clientY > bounds.bottom) setExportOpen(false)
+      }}>
+      <header><div><h2 id="nc-trends-export-title">{lithuanian ? 'Eksportuoti pasirinktus duomenis' : 'Export selected data'}</h2></div><button type="button" onClick={() => setExportOpen(false)} disabled={exportBusy} aria-label={tx("Close")}><i className="fa-solid fa-xmark" /></button></header>
+      <section>
+        <h3>{lithuanian ? 'Failo formatas' : 'File format'}</h3>
+        <div className="nc-trends-export-choice-list nc-trends-export-format">
+          <label><input type="radio" name="measurement-export-format" checked={exportFormat === 'xlsx'} onChange={() => setExportFormat('xlsx')} /><span><strong>Excel (.xlsx)</strong><small>{lithuanian ? 'Sulygiuoti stulpeliai ir filtrai' : 'Sized columns and filters'}</small></span></label>
+          <label><input type="radio" name="measurement-export-format" checked={exportFormat === 'csv'} onChange={() => setExportFormat('csv')} /><span><strong>CSV</strong><small>{lithuanian ? 'Importui į kitas sistemas' : 'Import into other systems'}</small></span></label>
+        </div>
+        <label className="nc-trends-export-diagnostics"><input type="checkbox" checked={exportDiagnostics} onChange={(event) => setExportDiagnostics(event.target.checked)} />{lithuanian ? 'Pridėti siuntimo režimą ir intervalą' : 'Include reporting mode and interval'}</label>
       </section>
-      <section><h3>{tx("Period")}</h3><div className="nc-trends-export-choice-list nc-trends-export-range">{(Object.keys(rangeConfig) as RangeKey[]).map((key) => <label key={key}><input type="radio" name="export-range" checked={exportRange === key} onChange={() => { setExportRange(key); setExportResolution(key === '24h' ? 'raw' : '60') }} /><span><strong>{key}</strong><small>{tx(rangeConfig[key].label)}</small></span></label>)}</div></section>
-      <section><h3>{lithuanian ? 'Duomenų raiška' : 'Data resolution'}</h3><div className="nc-trends-export-choice-list nc-trends-export-resolution">{exportResolutions.map((option) => <label key={option.key}><input type="radio" name="export-resolution" value={option.key} checked={exportResolution === option.key} onChange={() => setExportResolution(option.key)} /><span><strong>{lithuanian ? option.labelLt : option.label}</strong><small>{lithuanian ? option.detailLt : option.detail}</small></span></label>)}</div></section>
+      <section className="nc-trends-export-map-section"><div className="nc-trends-export-section-head"><div><h3>{tx("Scope")}</h3><small>{selectedSection.areaName} · {exportNodeIds.length} of {exportMap.nodes.length} {tx("nodes selected")}</small></div><span><button type="button" disabled={exportMap.status !== 'ready'} onClick={() => {
+          chooseExportNodes(exportMap.nodes.filter((node) => exportNodeInSection(node, selectedSection.id)).map((node) => node.devEui), true)
+          setExportSectionScope(selectedSection.id)
+        }}>{tx("Current Section")}</button><button type="button" disabled={exportMap.status !== 'ready'} onClick={() => {
+          chooseExportNodes(exportMap.nodes.map((node) => node.devEui), true)
+          setExportSectionScope('')
+        }}>{tx("All nodes")}</button><button type="button" disabled={exportMap.status !== 'ready' || !exportNodeIds.length} onClick={() => chooseExportNodes([], true)}>{tx("Clear")}</button></span></div>
+        {exportMap.status === 'loading' ? <div className="nc-trends-export-map-message"><i className="fa-solid fa-spinner fa-spin" />{lithuanian ? 'Kraunami jutikliai…' : 'Loading sensors…'}</div> : exportMap.status === 'error' ? <div className="nc-trends-export-map-message error"><i className="fa-solid fa-triangle-exclamation" />{exportMap.error}</div> : exportMap.nodes.length ? <>
+          <div className="nc-trends-export-node-list">{exportMap.nodes.map((node) => <label data-status={node.status} key={node.devEui}><input type="checkbox" checked={exportNodeIds.includes(node.devEui)} onChange={() => toggleExportNode(node.devEui)} /><i className="fa-solid fa-microchip" /><span><strong>{node.name}</strong><small>{node.sectionName}{node.status === 'historical' ? (lithuanian ? ' · Perkeltas' : ' · Moved') : ''}</small></span></label>)}</div>
+          {exportMap.configured && exportMap.nodes.some(node=>node.positioned) && <details className="nc-trends-export-plan"><summary>{lithuanian ? 'Pasirinkti plane' : 'Choose on plan'}</summary><div className="nc-trends-export-map" style={{ aspectRatio: exportMap.ratio }}>
+          {exportMap.objects.map((object) => <span className="nc-trends-export-map-object" data-type={object.type} style={{ left: `${object.left}%`, top: `${object.top}%`, width: `${object.width}%`, height: `${object.height}%` }} key={object.id}>{object.name}</span>)}
+          {exportMap.nodes.filter(node=>node.positioned).map((node) => <button type="button" className="nc-trends-export-map-node" data-selected={exportNodeIds.includes(node.devEui)} data-status={node.status} style={{ left: `${node.left}%`, top: `${node.top}%` }} title={`${node.name} · ${node.sectionName}`} aria-pressed={exportNodeIds.includes(node.devEui)} onClick={() => toggleExportNode(node.devEui)} key={node.devEui}><i className="fa-solid fa-microchip" /><span>{node.name}</span></button>)}
+        </div></details>}</> : <div className="nc-trends-export-map-message"><i className="fa-solid fa-circle-info" />{tx("No nodes are assigned to this Area.")}</div>}
+      </section>
+      <section><h3>{tx("Period")}</h3><div className="nc-trends-export-choice-list nc-trends-export-range">{(Object.keys(rangeConfig) as RangeKey[]).map((key) => <label key={key}><input type="radio" name="export-range" checked={exportRange === key} onChange={() => setExportRange(key)} /><span><strong>{key}</strong><small>{tx(rangeConfig[key].label)}</small></span></label>)}</div></section>
+      <section><h3>{lithuanian ? 'Duomenų raiška' : 'Data resolution'}</h3><p className="nc-trends-export-hint">{exportResolution === 'raw'
+        ? lithuanian ? 'Rodomas tikslus kiekvieno matavimo laikas.' : 'Each reading keeps its exact timestamp.'
+        : lithuanian ? 'Eilutės laikas žymi intervalo pradžią. Rodomas paskutinis kiekvieno jutiklio rodmuo tame intervale.' : 'Each row is labelled with the start of the interval and shows the latest reading from each sensor.'}</p><div className="nc-trends-export-choice-list nc-trends-export-resolution">{exportResolutions.map((option) => <label key={option.key}><input type="radio" name="export-resolution" value={option.key} checked={exportResolution === option.key} onChange={() => setExportResolution(option.key)} /><span><strong>{lithuanian ? option.labelLt : option.label}</strong><small>{lithuanian ? option.detailLt : option.detail}</small></span></label>)}</div></section>
       <section><div className="nc-trends-export-section-head"><h3>{tx("Metrics")}</h3><span><button type="button" onClick={() => setExportMetricKeys(exportAvailableMetricKeys)}>{tx("Select all")}</button><button type="button" onClick={() => setExportMetricKeys([])}>{tx("Clear")}</button></span></div><div className="nc-trends-export-metrics">{metrics.map((metric) => { const metricAvailable = exportAvailableMetricKeySet.has(metric.key); return <label key={metric.key}><input type="checkbox" disabled={!metricAvailable} checked={metricAvailable && exportMetricKeys.includes(metric.key)} onChange={() => setExportMetricKeys((current) => current.includes(metric.key) ? current.filter((key) => key !== metric.key) : [...current, metric.key])} /><i className={`fa-solid ${metric.icon}`} /><span><strong>{metric.label}</strong><small>{metricAvailable ? metric.unit || tx("No unit") : tx("No measurements")}</small></span></label> })}</div></section>
-      <footer><span>{exportError ? <em className="nc-trends-export-error" role="alert"><i className="fa-solid fa-triangle-exclamation" />{exportError}</em> : <>{exportNodeIds.length} {tx("nodes")} · {exportMetricKeys.length} {tx("metrics selected")}</>}</span><div><button type="button" onClick={() => setExportOpen(false)} disabled={exportBusy}>{tx("Cancel")}</button><button type="button" className="primary" onClick={() => void exportCsv()} disabled={exportBusy || !exportNodeIds.length || !exportMetricKeys.length}>{exportBusy ? tx("Preparing CSV…") : tx("Download CSV")}</button></div></footer>
-    </div></div></ModalPortal> : null}
+      <footer><span>{exportError ? <em className="nc-trends-export-error" role="alert"><i className="fa-solid fa-triangle-exclamation" />{exportError}</em> : <>{exportNodeIds.length} {tx("nodes")} · {exportMetricKeys.length} {tx("metrics selected")}</>}</span><div><button type="button" onClick={() => setExportOpen(false)} disabled={exportBusy}>{tx("Cancel")}</button><button type="button" className="primary" onClick={() => void exportMeasurements()} disabled={exportBusy || !exportNodeIds.length || !exportMetricKeys.length}>{exportBusy ? (lithuanian ? 'Ruošiamas failas…' : 'Preparing file…') : `${lithuanian ? 'Atsisiųsti' : 'Download'} ${exportFormat === 'xlsx' ? 'Excel' : 'CSV'}`}</button></div></footer>
+    </dialog></ModalPortal> : null}
   </main>
 }

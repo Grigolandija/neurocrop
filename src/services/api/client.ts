@@ -1,5 +1,7 @@
 import { measurePerformance, recordServerTiming } from '../performanceDiagnostics'
 import { getDashboardState, notifyUnauthorized, setApiConnected, subscribeDashboardState } from '../../state/dashboardStore'
+import { workspaceSwitchStatus } from '../../state/workspaceSwitch'
+import { translateInterfaceText } from '../../i18n'
 
 export type ApiRequestOptions = RequestInit & { timeoutMs?: number }
 export type ApiRequest = <T = unknown>(path: string, options?: ApiRequestOptions) => Promise<T>
@@ -163,10 +165,11 @@ async function refreshRejectedToken(rejectedToken: string) {
   return await authTokenRefreshInFlight
 }
 
-async function fetchWithSessionRecovery(input: RequestInfo | URL, options: RequestInit, accept?: string) {
+async function fetchWithSessionRecovery(input: RequestInfo | URL, options: RequestInit, accept?: string, beforeSend?: () => void) {
   const generation = authTokenGeneration
   const headers = await requestHeaders(options, accept)
   if (generation !== authTokenGeneration) throw new ApiError('The signed-in account changed. Please try again.', 409, 'AUTH_CHANGED')
+  beforeSend?.()
   const response = await fetchWithConnectionStatus(input, { ...options, headers })
   const rejectedToken = headers.get('Authorization')?.replace(/^Bearer\s+/i, '')
   if (response.status !== 401 || !authTokenProvider || !rejectedToken || options.signal?.aborted) return response
@@ -177,6 +180,7 @@ async function fetchWithSessionRecovery(input: RequestInfo | URL, options: Reque
   const token = await refreshRejectedToken(rejectedToken)
   if (!token || generation !== authTokenGeneration || options.signal?.aborted) return response
   headers.set('Authorization', `Bearer ${token}`)
+  beforeSend?.()
   return await fetchWithConnectionStatus(input, { ...options, headers })
 }
 
@@ -211,11 +215,16 @@ export const request: ApiRequest = async <T>(path: string, { timeoutMs = 15_000,
   }
 
   const execute = async () => {
+    const guard = method === 'GET' || method === 'HEAD' || path.startsWith('/auth/') ? undefined : () => {
+      if (workspaceSwitchStatus() !== 'ready') {
+        throw new ApiError(translateInterfaceText('The active farm is changing. Wait for the workspace to refresh and try again.'), 409, 'WORKSPACE_CHANGED')
+      }
+    }
     const response = await fetchWithSessionRecovery(cacheKey, {
       ...options,
       credentials: 'include',
       signal: requestSignal(options.signal, timeoutMs),
-    })
+    }, undefined, guard)
     recordServerTiming(`${method} ${path}`, response.headers.get('Server-Timing'))
 
     if (!response.ok) {
@@ -269,11 +278,11 @@ export function setAuthTokenProvider(provider: AuthTokenProvider | null) {
   invalidateRequestCache()
 }
 
-export async function downloadFile(path: string, fallbackFilename: string) {
+export async function downloadFile(path: string, fallbackFilename: string, expectedType?: string) {
   const response = await fetchWithSessionRecovery(`${apiBaseUrl()}${path}`, {
     credentials: 'include',
     signal: requestSignal(null, 60_000),
-  }, 'text/csv')
+  }, expectedType || 'text/csv')
 
   if (!response.ok) {
     const detail = await readResponseBody(response).catch(() => null)
@@ -286,6 +295,9 @@ export async function downloadFile(path: string, fallbackFilename: string) {
     throw error
   }
 
+  if (expectedType && response.headers.get('content-type')?.split(';')[0] !== expectedType) {
+    throw new ApiError('The export server does not support this file format.', 502, 'EXPORT_FORMAT_UNAVAILABLE')
+  }
   const disposition = response.headers.get('content-disposition') || ''
   const filename = disposition.match(/filename="?([^";]+)"?/i)?.[1] || fallbackFilename
   const url = URL.createObjectURL(await response.blob())

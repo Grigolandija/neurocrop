@@ -47,13 +47,3 @@ export function climateContours(grid: ReturnType<typeof createVolumeGrid>, bound
   const selected=[1/3,2/3].map(t=>contours.reduce((best,c)=>Math.abs(c.value-(minimum+(maximum-minimum)*t))<Math.abs(best.value-(minimum+(maximum-minimum)*t)) ? c : best))
   return contours.filter(c=>selected.includes(c))
 }
-
-/** Colors compare lower/higher values in this view; they are not crop risk levels. */
-export function contourColor(value:number,contours:ClimateContour[]):[number,number,number] {
-  if(!contours.length)return [.55,.63,.57]
-  const low=contours[0].value,high=contours[contours.length-1].value
-  const t=Math.max(0,Math.min(1,(value-low)/(high-low || .00001)))
-  const stops=[[.09,.47,.68],[.84,.87,.82],[.93,.31,.16]]
-  const i=t<.5 ? 0 : 1,f=t<.5 ? t*2 : (t-.5)*2
-  return stops[i].map((n,j)=>n+(stops[i+1][j]-n)*f) as [number,number,number]
-}

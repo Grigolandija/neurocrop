@@ -36,7 +36,7 @@ test('grower can set a connected sensor height and explicitly mark it unknown wi
   await page.locator('.nc-sensor-height-trigger').click()
   await expect(dialog).toBeVisible()
   expect(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth)).toBe(true)
-  await page.screenshot({path:'/tmp/neurocrop-sensor-height-editor.png',fullPage:true})
+  await page.screenshot({path:test.info().outputPath('neurocrop-sensor-height-editor.png'),fullPage:true})
   await page.keyboard.press('Escape')
   await expect(dialog).toHaveCount(0)
   await expect(page.locator('.nc-sensor-height-trigger')).toBeFocused()

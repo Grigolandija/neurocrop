@@ -1,3 +1,5 @@
+import { METRIC_SENSOR_KEYS } from './metric-registry.js';
+
 const DEFAULT_INTERVAL_MS = 60_000;
 
 const METRICS = {
@@ -28,7 +30,11 @@ function stableSeed(value) {
   return [...String(value)].reduce((seed, character) => Math.imul(seed ^ character.charCodeAt(0), 16_777_619) >>> 0, 2_166_136_261);
 }
 
-export function simulatedSensorPresence(devEui) {
+export function simulatedSensorPresence(devEui, profile) {
+  if (profile?.sensorSet === 'all') {
+    return Object.fromEntries([...new Set(Object.values(METRIC_SENSOR_KEYS))]
+      .map((sensor) => [sensor, { present: true }]));
+  }
   let seed = stableSeed(devEui);
   const shuffled = [...OPTIONAL_SENSORS];
   for (let index = shuffled.length - 1; index > 0; index -= 1) {
@@ -76,6 +82,10 @@ export function generateSimulatedMeasurement(profile, devEui, now = new Date()) 
     const value = baseline + amplitude * (wave * 0.72 + secondaryWave * 0.28);
     result[metric] = Number(clamp(value, rules.min, rules.max).toFixed(rules.digits));
   }
+  if (profile?.sensorSet === 'all') {
+    const baseline = numeric(profile.ppfd, 450);
+    result.ppfd = Number(clamp(baseline * (1 + 0.06 * wave), 0, 5000).toFixed(1));
+  }
   result.soil_ec_depths = [
     { depthCm: 10, value: Number(clamp(result.soil_ec * 0.92 + wave * 0.04, 0, 20).toFixed(3)) },
     { depthCm: 20, value: result.soil_ec },
@@ -115,18 +125,18 @@ export async function storeSimulatedNodeMeasurements(pool, now = new Date()) {
 
     for (const node of nodes) {
       const measurement = generateSimulatedMeasurement(node.simulation_profile, node.dev_eui, observedAt);
-      const sensors = simulatedSensorPresence(node.dev_eui);
+      const sensors = simulatedSensorPresence(node.dev_eui, node.simulation_profile);
       await client.query('SELECT pg_advisory_xact_lock(hashtext($1))', [node.dev_eui]);
       const { rows: insertedRows } = await client.query(
         `INSERT INTO measurements (
            time, dev_eui, temperature, humidity, co2, lux, soil_temperature,
            soil_moisture, ec, ph, soil_ec, leaf_temperature, water_temperature,
-           air_pressure, battery_mv, battery_percent, firmware_build, profile,
+           ppfd, battery_mv, battery_percent, firmware_build, profile,
            battery_critical, vpd_out_of_range, err_read_fail, err_reinit,
            err_tx_fail, rssi, snr, spreading_factor, raw_object, received_at
          )
          VALUES (
-           $1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,NULL,$14,$15,NULL,
+           $1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$21,$14,$15,NULL,
            'normal',$16,false,0,0,0,$17,$18,$19,$20::jsonb,$1
          )
          ON CONFLICT (dev_eui, time) DO NOTHING
@@ -152,7 +162,8 @@ export async function storeSimulatedNodeMeasurements(pool, now = new Date()) {
             serialNumber: node.factory_serial,
             sensors,
             ...(sensors.soil_ec_probe.present ? { soil_ec_depths: measurement.soil_ec_depths } : {})
-          })
+          }),
+          measurement.ppfd ?? null
         ]
       );
 

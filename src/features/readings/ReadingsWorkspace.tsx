@@ -268,15 +268,14 @@ function getValue(section: SectionReading, metric: Metric): number | null {
     if (levels.length) return Math.min(...levels)
   }
   const observation = getObservation(section, metric)
-  const aggregate = numeric(observation?.value)
-  if (aggregate !== null) return aggregate
+  if (observation && Object.hasOwn(observation, 'value')) return numeric(observation.value)
   const sourceValues = asArray<JsonRecord>(observation?.nodes)
     .filter((source) => {
-      if (!['airTemp', 'humidity', 'vpd'].includes(metric.key)) return true
       const context = source.measurementContext || source.measurement_context
-      return String(context?.spatialScope || context?.spatial_scope || '') === 'representative'
-        || context?.useForSectionScore === true
-        || context?.use_for_section_score === true
+      const spatialScope = context?.spatialScope || context?.spatial_scope
+      if (spatialScope === 'point' && (context.targetType || context.target_type) === 'incubator') return false
+      return !['airTemp', 'humidity', 'vpd'].includes(metric.key) || spatialScope === 'representative'
+        || context?.useForSectionScore === true || context?.use_for_section_score === true
     })
     .map((source) => numeric(source.value))
     .filter((value): value is number => value !== null)
@@ -404,6 +403,8 @@ function measurementContextLabel(source: JsonRecord | null) {
 }
 
 function nodeMetricQuality(section: SectionReading, node: JsonRecord, metric: Metric): Extract<ReadingQuality, 'live' | 'stale' | 'offline' | 'no-data'> {
+  const sensorKey = getRegistryMetricDefinition(metric.key)?.sensorKey
+  if (sensorKey && node.sensorPresence?.[sensorKey] === false) return 'no-data'
   const source = getNodeSource(section, node, metric)
   const observedAt = source?.observedAt || (metric.key === 'batteryLevel' ? node.lastReceivedAt || node.lastSeen : null)
   const observedMs = observedAt ? new Date(observedAt).getTime() : NaN
@@ -511,15 +512,15 @@ function NodeMeasurementsPanel({ section, profile, visibleMetrics, matrixStyle }
           <span><strong>{String(node.name || node.id || nodeId)}</strong>{assignedPlaces.length ? <small>{assignedPlaces.join(' · ')}</small> : null}</span>
         </div>
         {visibleMetrics.map((metric) => {
-          const value = getNodeMetricValue(section, node, metric)
           const quality = nodeMetricQuality(section, node, metric)
-          const contextLabel = measurementContextLabel(getNodeSource(section, node, metric))
+          const value = quality === 'live' || quality === 'stale' ? getNodeMetricValue(section, node, metric) : null
+          const contextLabel = value === null ? '' : measurementContextLabel(getNodeSource(section, node, metric))
           const showContextLabel = Boolean(contextLabel) && (
             contextLabel === 'Unassigned'
               || assignedPlaces.length !== 1
               || contextLabel !== assignedPlaces[0]
           )
-          const qualityLabel = quality === 'live' ? 'Current' : quality === 'stale' ? 'Delayed' : value === null ? 'No data' : 'Last known'
+          const qualityLabel = quality === 'live' ? 'Current' : quality === 'stale' ? 'Delayed' : 'No data'
           return <div className="nc-node-measurement-value" data-tone={quality === 'live' ? nodeMetricTone(value, metric, profile) : 'neutral'} data-quality={quality} aria-label={`${metric.label}: ${value === null ? 'No data' : `${formatValue(value, metric)} ${readingUnit(metric.unit)}`}. ${qualityLabel}`} key={metric.key}>
             <strong>{value === null ?tx("No data") : <><span>{formatValue(value, metric)}</span><small>{readingUnit(metric.unit)}</small></>}</strong>
             {quality !== 'live' && value !== null ? <em className="nc-node-last-known">{tx(qualityLabel)}</em> : null}
@@ -1010,8 +1011,13 @@ export default function ReadingsWorkspace() {
 
   if (focusedId) {
     const node = focusedNode && normalizedNodeId(focusedNode.devEui || focusedNode.dev_eui) === focusedId ? focusedNode : null
-    const measured = focusedSection && node ? metrics.filter(metric =>
-      getNodeSource(focusedSection, node, metric) || getNodeMetricValue(focusedSection, node, metric) !== null) : []
+    const measured = focusedSection && node ? metrics.flatMap(metric => {
+      const quality = nodeMetricQuality(focusedSection, node, metric)
+      const value = getNodeMetricValue(focusedSection, node, metric)
+      return (quality === 'live' || quality === 'stale') && value !== null
+        ? [{ metric, quality, value, source: getNodeSource(focusedSection, node, metric) }]
+        : []
+    }) : []
     return <main className="nc-readings-workspace" aria-busy={refreshing} data-focused-node={focusedId}>
       <header className="nc-readings-hero">
         <div><p className="nc-overline">{tx('Readings')}</p><h1>{node?.name || focusedId.toUpperCase()}</h1>
@@ -1023,15 +1029,12 @@ export default function ReadingsWorkspace() {
         </div>
       </header>
       {(error || focusedSection?.loadFailed) && <p role="alert">{tx('Readings could not be loaded')}</p>}
-      {node && focusedSection && measured.length > 0
+      {measured.length > 0
         ? <section className="nc-focused-measurements" aria-label={tx('Node measurements')}>
-          {measured.map(metric => {
-            const source = getNodeSource(focusedSection, node, metric)
-            const value = getNodeMetricValue(focusedSection, node, metric)
-            const quality = nodeMetricQuality(focusedSection, node, metric)
+          {measured.map(({ metric, source, value, quality }) => {
             return <article key={metric.key} data-metric={metric.key}>
-              <span>{tx(metric.label)}</span><strong>{value === null ? '—' : formatValue(value, metric) + ' ' + readingUnit(metric.unit)}</strong>
-              <small>{tx(quality === 'live' ? 'Current' : quality === 'stale' ? 'Delayed' : quality === 'offline' ? 'Last known' : 'No data')}</small>
+              <span>{tx(metric.label)}</span><strong>{formatValue(value, metric)} {readingUnit(metric.unit)}</strong>
+              <small>{tx(quality === 'live' ? 'Current' : 'Delayed')}</small>
               {source?.observedAt && Number.isFinite(Date.parse(source.observedAt)) && <small><time dateTime={source.observedAt}>{new Date(source.observedAt).toLocaleString()}</time></small>}
               {measurementContextLabel(source) && <small>{measurementContextLabel(source)}</small>}
             </article>
@@ -1114,6 +1117,6 @@ export default function ReadingsWorkspace() {
 
     {trendPreviewSection && trendPreviewMetric ? <ModalPortal><div className="nc-readings-drawer-backdrop nc-trend-modal-backdrop" role="presentation" onMouseDown={(event) => { if (event.currentTarget === event.target) setTrendPreview(null) }}><aside className="nc-readings-drawer nc-trend-preview" role="dialog" aria-modal="true" aria-label={`${trendPreviewSection.name} ${trendPreviewMetric.label} trend`}><header><div><p className="nc-overline">{tx("Measurement trend")}</p><h2>{trendPreviewMetric.label}</h2><span>{trendPreviewSection.areaName} · {trendPreviewSection.name}</span></div><button type="button" onClick={() => setTrendPreview(null)} aria-label={tx("Close")}><i className="fa-solid fa-xmark" /></button></header><div className="nc-trend-preview-body"><div className="nc-trend-current" data-tone={getTone(trendPreviewSection, trendPreviewMetric, profiles.get(trendPreviewSection.profileId))}><span><small>{tx("Current reading")}</small><strong>{formatValue(getValue(trendPreviewSection, trendPreviewMetric), trendPreviewMetric)} <em>{readingUnit(trendPreviewMetric.unit)}</em></strong></span><span><small>{tx("Crop target")}</small><strong>{getRange(profiles.get(trendPreviewSection.profileId), trendPreviewMetric)?.map((bound) => formatValue(bound, trendPreviewMetric)).join('–') ||tx("Not set")} <em>{getRange(profiles.get(trendPreviewSection.profileId), trendPreviewMetric) ? readingUnit(trendPreviewMetric.unit) : ''}</em></strong></span></div><div className="nc-trend-range" role="group" aria-label={tx("Trend period")}>{(Object.keys(trendRanges) as TrendRangeKey[]).map((range) => <button type="button" className={trendRange === range ? 'active' : ''} onClick={() => { setTrendPreviewHistory({ status: 'loading', points: [] }); setTrendRange(range) }} key={range}>{range}</button>)}</div>{trendPreviewHistory.status === 'ready' ? <TrendPreviewChart points={trendPreviewHistory.points} target={getRange(profiles.get(trendPreviewSection.profileId), trendPreviewMetric)} metric={trendPreviewMetric} periodLabel={trendRange} /> : <div className="nc-trend-preview-state" data-state={trendPreviewHistory.status}>{trendPreviewHistory.status === 'loading' ?tx("Loading measurement history…") : trendPreviewHistory.status === 'error' ?tx("History could not be loaded") :tx("Not enough measurements for this period")}</div>}<p className="nc-trend-preview-note"><i className="fa-solid fa-circle-info" /> {tx("MAX marks the highest individual reading in the selected period.")}</p></div><footer><button type="button" onClick={() => { setTrendPreviewHistory({ status: 'loading', points: [] }); setRefreshToken((value) => value + 1) }}><i className="fa-solid fa-rotate" />{tx("Refresh")}</button><button type="button" className="primary" onClick={() => { setTrendPreview(null); openMetricTrend(trendPreviewSection, trendPreviewMetric) }}>{tx("Open full Trends")} <i className="fa-solid fa-arrow-right" /></button></footer></aside></div></ModalPortal> : null}
 
-    {selectedSection ? <ModalPortal><div className="nc-readings-drawer-backdrop" role="presentation" onMouseDown={(event) => { if (event.currentTarget === event.target) setDrawerId(null) }}><aside className="nc-readings-drawer" role="dialog" aria-modal="true" aria-label={`${selectedSection.name} readings`}><header><div><p className="nc-overline">{tx("Area / group details")}</p><h2>{selectedSection.name}</h2><span>{selectedSection.areaName} · {selectedSection.profileName}</span></div><button onClick={() => setDrawerId(null)} aria-label={tx("Close")}><i className="fa-solid fa-xmark" /></button></header><div className="nc-drawer-summary"><i className="fa-solid fa-tower-broadcast" /><span><strong>{formatAge(selectedSection)}</strong><small>{selectedSection.nodes.length} {tx("configured nodes")}</small></span></div><div className="nc-drawer-metrics">{metrics.map((metric) => <div className="nc-drawer-metric" data-tone={getTone(selectedSection, metric, profiles.get(selectedSection.profileId))} key={metric.key}><span><i className={`fa-solid ${metric.icon}`} /><span><strong>{metric.label}</strong><small>{qualityLabels[getQuality(selectedSection, metric)]}</small></span></span><span><strong>{formatValue(getValue(selectedSection, metric), metric)} {getValue(selectedSection, metric) === null ? '' : readingUnit(metric.unit)}</strong><small>{getRange(profiles.get(selectedSection.profileId), metric)?.map((bound) => formatValue(bound, metric)).join('–') ||tx("No target")} {readingUnit(metric.unit)}</small></span></div>)}</div><footer><button onClick={() => togglePin(selectedSection.id)} disabled={!pinned.includes(selectedSection.id) && pinned.length >= 3}><i className="fa-solid fa-thumbtack" />{pinned.includes(selectedSection.id) ?tx("Unpin section") :tx("Pin comparison")}</button><button className="primary" onClick={() => { navigate('/sections'); setDrawerId(null) }}>{tx("Area settings")}</button></footer></aside></div></ModalPortal> : null}
+    {selectedSection ? <ModalPortal><div className="nc-readings-drawer-backdrop" role="presentation" onMouseDown={(event) => { if (event.currentTarget === event.target) setDrawerId(null) }}><aside className="nc-readings-drawer" role="dialog" aria-modal="true" aria-label={`${selectedSection.name} readings`}><header><div><p className="nc-overline">{tx("Area / group details")}</p><h2>{selectedSection.name}</h2><span>{selectedSection.areaName} · {selectedSection.profileName}</span></div><button onClick={() => setDrawerId(null)} aria-label={tx("Close")}><i className="fa-solid fa-xmark" /></button></header><div className="nc-drawer-summary"><i className="fa-solid fa-tower-broadcast" /><span><strong>{formatAge(selectedSection)}</strong><small>{selectedSection.nodes.length} {tx("configured nodes")}</small></span></div><div className="nc-drawer-metrics">{metrics.map((metric) => <div className="nc-drawer-metric" data-tone={getTone(selectedSection, metric, profiles.get(selectedSection.profileId))} key={metric.key}><span><i className={`fa-solid ${metric.icon}`} /><span><strong>{metric.label}</strong><small>{qualityLabels[getQuality(selectedSection, metric)]}</small></span></span><span><strong>{formatValue(getValue(selectedSection, metric), metric)} {getValue(selectedSection, metric) === null ? '' : readingUnit(metric.unit)}</strong><small>{getRange(profiles.get(selectedSection.profileId), metric)?.map((bound) => formatValue(bound, metric)).join('–') ||tx("No target")} {readingUnit(metric.unit)}</small></span></div>)}</div><footer><button onClick={() => togglePin(selectedSection.id)} disabled={!pinned.includes(selectedSection.id) && pinned.length >= 3}><i className="fa-solid fa-thumbtack" />{pinned.includes(selectedSection.id) ?tx("Unpin section") :tx("Pin comparison")}</button><button className="primary" onClick={() => { navigate('/farm-plan?cultivation=1&area='+encodeURIComponent(selectedSection.areaId)); setDrawerId(null) }}>{tx("Area settings")}</button></footer></aside></div></ModalPortal> : null}
   </main>
 }

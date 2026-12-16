@@ -193,6 +193,12 @@ async function assertFarmReads(cookie, own, other) {
 
   const ownHistory = await json(cookie, `/history?sectionId=${own.section}&devEui=${own.node}&metric=airTemp`);
   assert.ok(ownHistory.points.some(point => Number.isFinite(point.value)));
+  const historyWindow = new URLSearchParams({
+    from: new Date(Date.now() - 86400000).toISOString(),
+    to: new Date().toISOString()
+  });
+  const ownMetrics = await json(cookie, `/history/node-metrics?sectionId=${own.section}&devEuis=${own.node}&${historyWindow}`);
+  assert.ok(ownMetrics.metrics.includes('airTemp'));
   const csv = await api(cookie, `/exports/measurements.csv?areaId=${own.area}&layout=table&metrics=airTemp`);
   assert.equal(csv.status, 200);
   const content = await csv.text();
@@ -204,6 +210,8 @@ async function assertFarmReads(cookie, own, other) {
     `/areas/${other.area}/map`,
     `/history?sectionId=${other.section}&metric=airTemp`,
     `/history?sectionId=${own.section}&devEui=${other.node}&metric=airTemp`,
+    `/history/node-metrics?sectionId=${other.section}&devEuis=${other.node}&${historyWindow}`,
+    `/history/node-metrics?sectionId=${own.section}&devEuis=${own.node},${other.node}&${historyWindow}`,
     `/exports/measurements.csv?areaId=${other.area}`,
     `/exports/measurements.csv?sectionId=${other.section}`
   ]) {

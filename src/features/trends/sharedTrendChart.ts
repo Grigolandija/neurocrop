@@ -36,7 +36,9 @@ export type TrendChartInput = {
   target: [number, number] | null
   stepMinutes?: number
   rangeKey: TrendRangeKey
+  timeBounds?: readonly [number, number]
   dayNightSchedule?: TrendDayNightSchedule
+  eventTime?: string
 }
 
 export type TrendChartInstance = {
@@ -241,6 +243,17 @@ export function aggregationLabel(minutes: number, metricKey: string) {
   return `${duration} ${lt ? 'vidurkis' : 'average'}`
 }
 
+export function withTrendGaps<T extends [number, ...(number | null)[]]>(points: T[], stepMinutes: number) {
+  const maximumGap = stepMinutes * 60_000 * 1.5
+  const line: Array<T | [number, null]> = []
+  for (const point of points) {
+    const previous = line.at(-1)
+    if (previous && point[0] - previous[0] > maximumGap) line.push([previous[0] + stepMinutes * 60_000, null])
+    line.push(point)
+  }
+  return line
+}
+
 export function maximumMarker(peak: MeasuredPoint | undefined, metric: TrendMetric, color: string, rightHalf: boolean) {
   if (!peak) return undefined
   const label = `MAX ${format(peak.value, metric)}`
@@ -267,7 +280,7 @@ export function buildTrendChartOption(input: TrendChartInput) {
   const peaks = prepared.flatMap(series => series.peak ? [series.peak] : [])
   const allValues = displayed.flat().concat(peaks.map(peak => peak.value))
   const allTimestamps = prepared.flatMap((series) => series.normalized.map((point) => point.timestamp))
-  const timestampExtent = finiteExtent([...allTimestamps, ...peaks.map(peak => Date.parse(peak.observedAt))])
+  const timestampExtent = input.timeBounds ?? finiteExtent([...allTimestamps, ...peaks.map(peak => Date.parse(peak.observedAt)), Date.parse(input.eventTime ?? '')])
   const nightAreas = input.dayNightSchedule && timestampExtent
     ? nightMarkAreaData(buildNightIntervals(
         timestampExtent[0],
@@ -348,6 +361,7 @@ export function buildTrendChartOption(input: TrendChartInput) {
     xAxis: {
       type: 'time',
       boundaryGap: false,
+      min: input.timeBounds?.[0],
       max: timestampExtent && timestampExtent[1] > timestampExtent[0] ? timestampExtent[1] : undefined,
       name: `${translate('Time')} (${rangeKey}) · ${aggregationLabel(input.stepMinutes ?? ({ '24h': 10, '7d': 60, '14d': 60, '30d': 240 })[rangeKey], metric.key)}`,
       nameLocation: 'middle',
@@ -390,6 +404,10 @@ export function buildTrendChartOption(input: TrendChartInput) {
     series: prepared.map((item, index) => {
       const rawValues = item.normalized.map((point) => point.value)
       const values = displayed[index]
+      const isolated = new Set(values.flatMap((value, pointIndex) =>
+        Number.isFinite(value) && !Number.isFinite(values[pointIndex - 1]) && !Number.isFinite(values[pointIndex + 1])
+          ? [pointIndex] : [],
+      ))
       const rightHalf = Boolean(item.peak && timestampExtent && Date.parse(item.peak.observedAt) >= (timestampExtent[0] + timestampExtent[1]) / 2)
       const color = colors[index]
       const firstSeries = index === 0
@@ -398,21 +416,24 @@ export function buildTrendChartOption(input: TrendChartInput) {
       const minIndex = extent ? values.indexOf(extent[0]) : -1
       const minimum = prepared.length === 1 && extent && extent[0] !== extent[1] && minIndex >= 0
         ? [{ name: translate('Minimum'), coord: [item.normalized[minIndex].timestamp, extent[0]], symbol: 'circle', symbolSize: 8,
-          label: { formatter: `MIN · ${valueLabel(extent[0])}`, position: 'bottom' },
+          label: { formatter: `MIN ${valueLabel(extent[0])}`, position: 'bottom',
+            align: timestampExtent && item.normalized[minIndex].timestamp > (timestampExtent[0] + timestampExtent[1]) / 2 ? 'right' : 'left' },
         }] : []
       const markers = [...(maximum?.data || []), ...minimum]
       return {
         name: item.name,
         type: 'line',
-        showSymbol: values.filter(Number.isFinite).length === 1,
+        showSymbol: isolated.size > 0,
         symbol: 'circle',
-        symbolSize: 7,
+        symbolSize: (_value: unknown, parameters: { dataIndex: number }) => isolated.has(parameters.dataIndex) ? 7 : 0,
         smooth: false,
         connectNulls: false,
         animation: false,
         lineStyle: { width: 2, cap: 'round', join: 'round' },
         emphasis: { focus: prepared.length > 1 ? 'series' : 'none' },
-        data: item.normalized.map((point, pointIndex) => [point.timestamp, Number.isFinite(values[pointIndex]) ? values[pointIndex] : null, Number.isFinite(rawValues[pointIndex]) ? rawValues[pointIndex] : null]),
+        data: withTrendGaps(item.normalized.map((point, pointIndex): [number, number | null, number | null] => [
+          Math.max(point.timestamp, input.timeBounds?.[0] ?? point.timestamp), Number.isFinite(values[pointIndex]) ? values[pointIndex] : null, Number.isFinite(rawValues[pointIndex]) ? rawValues[pointIndex] : null,
+        ]), input.stepMinutes ?? ({'24h':10,'7d':60,'14d':60,'30d':240})[rangeKey]),
         markArea: firstSeries && (nightAreas.length || hasVisibleTargetBand) ? {
           silent: true,
           data: [
@@ -425,7 +446,7 @@ export function buildTrendChartOption(input: TrendChartInput) {
               : []),
           ],
         } : undefined,
-        markLine: firstSeries && target ? {
+        markLine: firstSeries && (target || input.eventTime) ? {
           silent: true,
           symbol: ['none', 'none'],
           lineStyle: { color, width: 1.25, type: 'dashed', opacity: .72 },
@@ -442,10 +463,11 @@ export function buildTrendChartOption(input: TrendChartInput) {
             padding: [4, 7],
           },
           data: [
-            target[0] >= axisMinimum && target[0] <= axisMaximum
+            input.eventTime ? { xAxis: Date.parse(input.eventTime), lineStyle: {color:'#a34c1a', width:2}, label: {formatter:getInterfaceLanguage() === 'lt' ? 'Jutiklio įvykis' : 'Sensor event', position:'insideEndTop'} } : null,
+            target && target[0] >= axisMinimum && target[0] <= axisMaximum
               ? { yAxis: target[0], label: { formatter: `${translate('Selected target min')} ${valueLabel(target[0])}` } }
               : null,
-            target[1] >= axisMinimum && target[1] <= axisMaximum
+            target && target[1] >= axisMinimum && target[1] <= axisMaximum
               ? { yAxis: target[1], label: { formatter: `${translate('Selected target max')} ${valueLabel(target[1])}` } }
               : null,
             offscreenTargetLabel

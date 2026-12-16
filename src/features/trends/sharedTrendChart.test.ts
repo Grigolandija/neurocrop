@@ -3,6 +3,7 @@ import {
   buildNightIntervals,
   buildTrendChartOption,
   getTrendAxisDomain,
+  withTrendGaps,
   type TrendMetric,
 } from './sharedTrendChart'
 
@@ -20,6 +21,35 @@ const point = (hour: number, value: number) => ({
 })
 
 describe('shared trend chart', () => {
+  it('breaks the line when a ten-minute bucket is missing', () => {
+    expect(withTrendGaps([[0, 20], [600_000, 21], [1_800_000, 22]], 10))
+      .toEqual([[0, 20], [600_000, 21], [1_200_000, null], [1_800_000, 22]])
+  })
+
+  it('keeps the full requested day when a Node has only a short run of readings', () => {
+    const end = Date.parse('2026-07-26T20:08:00.000Z')
+    const start = end - 24 * 60 * 60 * 1000
+    const points = [{ observedAt: '2026-07-26T19:50:00.000Z', value: 19.7 }, point(20, 20)]
+    const option = buildTrendChartOption({
+      metric: temperature, rangeKey: '24h', target: null, timeBounds: [start, end],
+      series: [{ name: 'NSN-000006', points }],
+    })
+    expect(option?.xAxis).toMatchObject({ min: start, max: end })
+    expect(option?.series[0].data).toEqual(points.map(sample => [Date.parse(sample.observedAt), sample.value, sample.value]))
+  })
+
+  it('keeps an isolated reading visible before a long gap and preserves the partial first bucket', () => {
+    const start = Date.parse('2026-07-26T10:03:00.000Z')
+    const option = buildTrendChartOption({
+      metric: temperature, rangeKey: '24h', target: null, timeBounds: [start, start + 86400000],
+      series: [{ name: 'NSN-000006', points: [point(10, 19), point(11, NaN), point(19, 19.7), point(20, 20)] }],
+    })
+    expect(option?.series[0].data[0]).toEqual([start, 19, 19])
+    expect(option?.series[0].showSymbol).toBe(true)
+    expect(option?.series[0].symbolSize(undefined, { dataIndex: 0 })).toBe(7)
+    expect(option?.series[0].symbolSize(undefined, { dataIndex: 2 })).toBe(0)
+  })
+
   it('keeps the interval mean on the curve and positions MAX at the raw timestamp and value', () => {
     const peak = { observedAt: '2026-12-07T06:43:51Z', value: 5.171 }
     const bucket = { observedAt: '2026-12-07T06:40:00Z', value: 4.5205 }
@@ -46,7 +76,7 @@ describe('shared trend chart', () => {
   })
   it('preserves an outage marker and never formats it as a zero reading', () => {
     const option = buildTrendChartOption({
-      metric: temperature, rangeKey: '24h', target: null,
+      metric: temperature, rangeKey: '24h', stepMinutes: 60, target: null,
       series: [{ name: 'Node', points: [point(10, 20), point(11, NaN), point(12, 22)] }],
     }) as unknown as {
       series: Array<{ connectNulls: boolean; data: unknown[][] }>
@@ -61,6 +91,7 @@ describe('shared trend chart', () => {
     const option = buildTrendChartOption({
       metric: temperature,
       rangeKey: '24h',
+      stepMinutes: 60,
       target: [18, 22],
       series: [
         { name: 'NSN-000003', points: [point(10, 27.1), point(11, 27.8)] },
@@ -93,6 +124,7 @@ describe('shared trend chart', () => {
     const option = buildTrendChartOption({
       metric: temperature,
       rangeKey: '24h',
+      stepMinutes: 30,
       target: null,
       series: [{
         name: 'NSN-000003',
@@ -112,6 +144,7 @@ describe('shared trend chart', () => {
     const option = buildTrendChartOption({
       metric: temperature,
       rangeKey: '24h',
+      stepMinutes: 60,
       target: [18, 22],
       series: [{ name: 'Section', points: [point(10, 16.1), point(11, 15.6), point(12, 15.2)] }],
     }) as unknown as { series: Array<{ data: Array<[number, number, number]>; smooth: boolean }> }

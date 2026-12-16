@@ -669,8 +669,8 @@ test('sensor measurement contexts control Section evaluation without deleting ra
   assert.match(api, /pointDefault \? 'unconfigured' : 'representative'/);
   assert.match(api, /pointDefault \? null : 'section'/);
   assert.match(api, /pointSensors/);
-  assert.match(api, /source\.measurementContext\.useForSectionScore === true/);
-  assert.match(api, /isIntegratedAirMetric/);
+  assert.match(api, /includesMeasurementInSection\(metric, source\.measurementContext\)/);
+  assert.match(api, /context\.spatialScope === 'point' && context\.targetType === 'incubator'\) return false/);
   assert.match(api, /aggregateHistoryDevEuis\(historyScope, metric\)/);
   assert.match(api, /measurementContext: requestedMeasurementContext/);
   assert.match(api, /measurementForSectionEvaluation\(latestByDevEui\.get\(devEui\)/);

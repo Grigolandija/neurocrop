@@ -2,7 +2,7 @@ import type { GreenhouseMap } from '../greenhouse-map/model'
 import type { AreaMapSaveResult } from '../greenhouse-map/services/areaMapRepository'
 import { farmPlanSignature,type FarmPlanDocument,type FarmPlanSaved } from './farmPlanData'
 import { farmEditorMap,invalidFarmObjects,invalidFarmEquipmentHeights,layoutSignature,storedFarmMap,type FarmMaps } from './farmLayoutData'
-export type LayoutBase={revision:number;signature:string}
+export type LayoutBase={revision:number;signature:string;serverSignature?:string}
 export type LayoutBases=Record<string,LayoutBase>
 export const changedFarmLayouts=(plan:FarmPlanDocument,maps:FarmMaps,bases:LayoutBases)=>plan.areas.filter(a=>maps[a.id] && layoutSignature(maps[a.id])!==(bases[a.id]?.signature || '')).map(a=>a.id)
 export function expectedLayoutRevision(id:string,bases:LayoutBases,fresh?:FarmPlanSaved){
@@ -10,7 +10,7 @@ export function expectedLayoutRevision(id:string,bases:LayoutBases,fresh?:FarmPl
   if(!fresh.layouts)throw new Error('The server must be updated to support unified farm layouts. Your draft is preserved.')
   const layout=fresh.layouts.find(l=>l.areaId===id)
   if(!layout && !bases[id]?.revision)return 0
-  if((layoutSignature(layout?.map) || '')!==(bases[id]?.signature || ''))throw new Error('The equipment in this Area changed in another session. Your draft is preserved; reload the server version before saving.')
+  if((layoutSignature(layout?.map) || '')!==(bases[id]?.serverSignature ?? bases[id]?.signature ?? ''))throw new Error('The equipment in this Area changed in another session. Your draft is preserved; reload the server version before saving.')
   return layout?.revision || 0
 }
 /** Per-Area CAS saves avoid sending the entire farm equipment in a single request. */

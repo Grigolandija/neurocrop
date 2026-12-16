@@ -14,15 +14,15 @@ export default function FarmAreaDeleteDialog({name,saved,objects,sections,nodes,
     <form onSubmit={async event=>{
       event.preventDefault();if(pending.current)return
       pending.current=true;setBusy(true);setError('')
-      try{await onConfirm()}catch(reason){setError(reason instanceof Error ? reason.message : (lt ? 'Area ištrinti nepavyko. Bandykite dar kartą.' : 'The Area could not be deleted. Try again.'))}
+      try{await onConfirm()}catch(reason){setError(reason instanceof Error ? reason.message : (lt ? 'Zonos ištrinti nepavyko. Bandykite dar kartą.' : 'The Area could not be deleted. Try again.'))}
       finally{pending.current=false;setBusy(false)}
     }}>
       <header><span><i className="fa-solid fa-trash-can" aria-hidden="true" /></span><h2 id={title}>{lt ? 'Ištrinti' : 'Delete'} „{name}“?</h2></header>
-      <p id={description}>{saved ? (lt ? 'Area bus ištrinta iš paskyros iškart po patvirtinimo. Jos kontūras, įrangos išdėstymas ir išdėstymo istorija bus pašalinti.' : 'The Area will be deleted from your account immediately after confirmation. Its outline, equipment layout and layout history will be removed.') : (lt ? 'Ši Area ir jos objektai bus pašalinti iš juodraščio. Pakeitimą galėsite atšaukti.' : 'This Area and its objects will be removed from your draft. You can undo this change.')}</p>
-      <dl><div><dt>{lt ? 'Objektai plane' : 'Placed objects'}</dt><dd>{objects}</dd></div>{saved && <><div><dt>Sections</dt><dd>{sections}</dd></div><div><dt>Nodes</dt><dd>{nodes}</dd></div></>}</dl>
-      {saved && <p className="nfa-delete-preserve"><i className="fa-solid fa-shield" aria-hidden="true" />{lt ? 'Sections, Nodes ir jutiklių matavimai nebus ištrinti. Sections ir Nodes liks paskyroje, nepriskirti šiai Area.' : 'Sections, Nodes and sensor measurements will be kept. Sections and Nodes will remain in your account, unassigned to this Area.'}</p>}
+      <p id={description}>{saved ? (lt ? 'Zona bus ištrinta iš paskyros iškart po patvirtinimo. Jos kontūras, įrangos išdėstymas ir išdėstymo istorija bus pašalinti.' : 'The Area will be deleted from your account immediately after confirmation. Its outline, equipment layout and layout history will be removed.') : (lt ? 'Ši zona ir jos objektai bus pašalinti iš juodraščio. Pakeitimą galėsite atšaukti.' : 'This Area and its objects will be removed from your draft. You can undo this change.')}</p>
+      <dl><div><dt>{lt ? 'Objektai plane' : 'Placed objects'}</dt><dd>{objects}</dd></div>{saved && <><div><dt>{lt ? 'Auginimo grupės' : 'Growing groups'}</dt><dd>{sections}</dd></div><div><dt>{lt ? 'Jutikliai' : 'Nodes'}</dt><dd>{nodes}</dd></div></>}</dl>
+      {saved && <p className="nfa-delete-preserve"><i className="fa-solid fa-shield" aria-hidden="true" />{lt ? 'Auginimo grupės, jutikliai ir matavimai liks paskyroje. Grupės ir jutikliai bus atsieti nuo zonos.' : 'Sections, Nodes and sensor measurements will be kept. Sections and Nodes will remain in your account, unassigned to this Area.'}</p>}
       {error && <p className="nfa-delete-error" role="alert">{error}</p>}
-      <footer><button type="button" disabled={busy} onClick={onCancel}>{lt ? 'Atšaukti' : 'Cancel'}</button><button type="submit" className="nfa-delete-confirm" disabled={busy}>{busy ? (lt ? 'Trinama…' : 'Deleting…') : (lt ? 'Ištrinti Area' : 'Delete Area')}</button></footer>
+      <footer><button type="button" disabled={busy} onClick={onCancel}>{lt ? 'Atšaukti' : 'Cancel'}</button><button type="submit" className="nfa-delete-confirm" disabled={busy}>{busy ? (lt ? 'Trinama…' : 'Deleting…') : saved ? (lt ? 'Ištrinti zoną iš paskyros' : 'Delete area from workspace') : (lt ? 'Pašalinti iš juodraščio' : 'Remove from draft')}</button></footer>
     </form>
   </dialog>
 }
