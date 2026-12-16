@@ -436,9 +436,10 @@ test('moved sensors disappear from the old heatmap and missing positions open th
   await expect(scene.locator('.nc-floor-sensor[data-area-id="b"]')).toHaveCount(0)
   await expect(scene.locator('.nc-floor-sensor[data-area-id="a"]')).toHaveCount(2)
   await page.getByRole('combobox',{name:'Choose an Area to inspect'}).selectOption('a')
-  await expect(page.locator('.nc-map-unplaced')).toContainText('Section sensor 3')
+  const missingSensor = page.getByRole('region', {name:'Sensors',exact:true}).getByRole('listitem').filter({hasText:'Section sensor 3'})
+  await expect(missingSensor).toContainText('Not placed on map')
   await expect(scene.locator('.nc-floor-sensor')).toHaveCount(2)
-  await page.getByRole('button',{name:'Place on plan'}).click()
+  await missingSensor.getByRole('link',{name:'Place on plan'}).click()
   await expect(page.locator('.nfa-node-picker')).toBeVisible()
   await expect(page.getByRole('combobox',{name:'Selected Area'})).toHaveValue('a')
   const sensor=page.locator('.nfa-node-picker').getByRole('button',{name:'Section sensor 3 — Place in drawing',exact:true})
@@ -463,7 +464,7 @@ test('Overview draws live room readings while its history is still loading', asy
     await route.fulfill({ json:{ frames:[{observedAt, nodes:[{devEui:'0011223344556600', measuredAt:observedAt, measurements:{airTemperatureC:18}}]}] } })
   })
   const historyRequested = page.waitForRequest('**/areas/a/map/history*')
-  const history = page.getByRole('button', {name:'History', exact:true})
+  const history = page.getByRole('button', {name:'Map history', exact:true})
   try {
     await page.getByRole('group',{name:'Whole farm view'}).getByRole('button',{name:'2D heatmap'}).click()
     await page.getByRole('combobox',{name:'Choose an Area to inspect'}).selectOption('a')
@@ -484,7 +485,7 @@ test('Heatmap outlines stay uniform across room sizes and zoom levels', async ({
   for (const outline of [small,large]) {
     await expect(outline).toHaveAttribute('d', /^M.+Z$/)
     await expect(outline).toHaveCSS('stroke-width', '1px')
-    await expect(outline).toHaveCSS('stroke-dasharray', '4px, 3px')
+    await expect(outline).toHaveCSS('stroke-dasharray', 'none')
   }
   for (const id of ['a','b']) {
     await expect(scene.locator('[data-map-area="'+id+'"]')).toHaveAttribute('data-thermal','true')
