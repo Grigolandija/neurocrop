@@ -34,12 +34,14 @@ function rowXml(values, row, columns) {
   return `<row r="${row}"${row === 1 ? ' ht="24" customHeight="1"' : ''}>${cells.join('')}</row>`;
 }
 
-function sheetXml(columns, rows) {
+function sheetXml(columns, rows, freezeFirstColumn) {
+  const topLeft = freezeFirstColumn ? 'B2' : 'A2';
+  const pane = freezeFirstColumn ? 'bottomRight' : 'bottomLeft';
   const sheetRows = [rowXml(columns.map(column => column.header), 1, columns)];
   for (const values of rows) sheetRows.push(rowXml(values, sheetRows.length + 1, columns));
   const tableRef = `A1:${columnName(columns.length - 1)}${sheetRows.length}`;
   return `<worksheet xmlns="${sheetNamespace}"><dimension ref="${tableRef}"/>
-    <sheetViews><sheetView workbookViewId="0"><pane xSplit="1" ySplit="1" topLeftCell="B2" activePane="bottomRight" state="frozen"/><selection pane="bottomRight" activeCell="B2" sqref="B2"/></sheetView></sheetViews>
+    <sheetViews><sheetView workbookViewId="0"><pane ${freezeFirstColumn ? 'xSplit="1" ' : ''}ySplit="1" topLeftCell="${topLeft}" activePane="${pane}" state="frozen"/><selection pane="${pane}" activeCell="${topLeft}" sqref="${topLeft}"/></sheetView></sheetViews>
     <cols>${columns.map(({ width }, index) => `<col min="${index + 1}" max="${index + 1}" width="${width}" customWidth="1"/>`).join('')}</cols>
     <sheetData>${sheetRows.join('')}</sheetData><autoFilter ref="${tableRef}"/></worksheet>`;
 }
@@ -73,8 +75,8 @@ export function writeMeasurementWorkbook(sheets) {
     </styleSheet>`,
   };
   const files = Object.fromEntries(Object.entries(parts).map(([name, xml]) => [name, strToU8(xmlStart + xml)]));
-  sheets.forEach(({ columns, rows }, index) => {
-    files[`xl/worksheets/sheet${index + 1}.xml`] = strToU8(xmlStart + sheetXml(columns, rows));
+  sheets.forEach(({ columns, rows, freezeFirstColumn = true }, index) => {
+    files[`xl/worksheets/sheet${index + 1}.xml`] = strToU8(xmlStart + sheetXml(columns, rows, freezeFirstColumn));
   });
   return Buffer.from(zipSync(files, { level: 3 }));
 }

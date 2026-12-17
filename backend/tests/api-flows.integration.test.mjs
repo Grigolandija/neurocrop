@@ -136,6 +136,22 @@ test('authenticated CRUD, scoring, Trends and CSV flow', { skip: !configured }, 
     assert.match(csvText, /^sep=;\r?\nDate;Time \(Europe\/Vilnius\);.*Air temperature \(deg C\)/);
     assert.match(csvText, new RegExp(fixture.batteryNodes[0].name || fixtureDevEui, 'i'));
     assert.match(csvText, /Air temperature \(deg C\)/);
+
+    const rawPath = `/exports/measurements.csv?sectionId=section-ci-a&devEuis=${fixtureDevEui}&metrics=airTemp&resolution=raw`;
+    const originalCsv = await request(cookie, `${rawPath}&layout=table`);
+    assert.equal(originalCsv.status, 200);
+    const originalLines = (await originalCsv.text()).split(/\r?\n/);
+    const name = fixture.batteryNodes[0].name || fixtureDevEui;
+    assert.equal(originalLines[1], `${name} · Date and time (Vilnius);${name} · Air temperature (°C)`);
+    assert.match(originalLines[2], /^\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2}(\.\d{3})?;22$/);
+
+    const originalWorkbook = await request(cookie, `${rawPath}&format=xlsx`);
+    assert.equal(originalWorkbook.status, 200);
+    assert.match(originalWorkbook.headers.get('content-type'), /spreadsheetml/);
+    const { unzipSync, strFromU8 } = await import('fflate');
+    const originalSheet = strFromU8(unzipSync(new Uint8Array(await originalWorkbook.arrayBuffer()))['xl/worksheets/sheet1.xml']);
+    assert.ok(originalSheet.includes(`${name} · Date and time (Vilnius)`));
+    assert.match(originalSheet, /<c r="A2" s="2"><v>[^<]+<\/v><\/c><c r="B2" s="4"><v>22<\/v>/);
   } finally {
     if (sectionId) {
       await request(cookie, `/nodes/${devEui}`, 'DELETE');

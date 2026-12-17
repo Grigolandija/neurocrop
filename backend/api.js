@@ -12,7 +12,7 @@ import { calcVPD, calcDewPoint, calcAbsoluteHumidity } from './calculations.js';
 import { meanValue } from './statistics.js';
 import { METRIC_LABELS, METRIC_MAP, METRIC_UNITS, METRIC_TO_COLUMN, METRIC_INTERVAL_SEC, METRIC_SENSOR_KEYS } from './metrics.js';
 import { METRIC_DEFINITIONS } from './metric-registry.js';
-import { fiveMinuteExportRows } from './measurement-export-intervals.js';
+import { fiveMinuteExportRows, groupOriginalReadings, originalExportRows } from './measurement-export-intervals.js';
 import {
   createUserSession,
   findUserForLogin,
@@ -3765,17 +3765,19 @@ app.get('/exports/measurements.csv', requireAuth, async (req, res) => {
     const tableLayout = format === 'xlsx' || req.query.layout === 'table';
     const safeExportName = String(exportName || sectionId || areaId).toLowerCase().normalize('NFKD').replace(/[\u0300-\u036f]/g, '').replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, '') || 'measurements';
     const filename = `neurocrop-${safeExportName}-${from.toISOString().slice(0, 10)}-to-${to.toISOString().slice(0, 10)}.${format}`;
-    const bucketMs = rawResolution ? null : stepMinutes * 60 * 1000;
+    const bucketMs = stepMinutes * 60 * 1000;
     const buckets = new Map();
-    for (const row of exportRows) {
-      const measuredAt = new Date(row.time).getTime();
-      const bucketTime = rawResolution ? measuredAt : Math.floor(measuredAt / bucketMs) * bucketMs;
-      if (!buckets.has(bucketTime)) buckets.set(bucketTime, new Map());
-      // Rows arrive chronologically; retain each node's latest reading within the bucket.
-      buckets.get(bucketTime).set(row.dev_eui, row);
+    if (!rawResolution && !(tableLayout && stepMinutes === 5)) {
+      for (const row of exportRows) {
+        const measuredAt = new Date(row.time).getTime();
+        const bucketTime = Math.floor(measuredAt / bucketMs) * bucketMs;
+        if (!buckets.has(bucketTime)) buckets.set(bucketTime, new Map());
+        // Rows arrive chronologically; retain each node's latest reading within the bucket.
+        buckets.get(bucketTime).set(row.dev_eui, row);
+      }
     }
 
-    if (tableLayout) {
+    if (tableLayout || rawResolution) {
       const lt = req.query.language === 'lt';
       const metricSheets = selectedMetrics.map(metric => {
         const definition = METRIC_DEFINITIONS[metric];
@@ -3788,7 +3790,7 @@ app.get('/exports/measurements.csv', requireAuth, async (req, res) => {
           value: row => rowReportsExportMetric(row, metric) ? Number(getExportMetricValue(row, metric)) : null,
         };
       });
-      if (req.query.diagnostics === 'true') {
+      if (req.query.diagnostics === 'true' || !tableLayout) {
         metricSheets.push(
           { name: lt ? 'Siuntimo režimas' : 'Reporting mode', value: row => row.profile || null },
           { name: lt ? 'Numatomas intervalas (s)' : 'Expected interval (s)', decimals: 0,
@@ -3806,21 +3808,31 @@ app.get('/exports/measurements.csv', requireAuth, async (req, res) => {
       const nodeHeaders = nodes.map(({ name, key }) => nameCounts.get(name) > 1 ? `${name} (${key})` : name);
       const nodeColumns = new Map(nodes.map(({ key }, index) => [key, index + 1]));
       const timeColumn = { header: lt ? 'Data ir laikas (Vilnius)' : 'Date and time (Vilnius)', width: 27 };
-      const fillShortGaps = stepMinutes === 5;
+      const originalReadings = rawResolution ? groupOriginalReadings(exportRows, nodes.map(node => node.key)) : null;
+      const tableTime = value => {
+        const timestamp = new Date(value);
+        const { date, time } = formatExportDateTime(timestamp);
+        const milliseconds = timestamp.getUTCMilliseconds();
+        const preciseTime = rawResolution && milliseconds ? `${time}.${String(milliseconds).padStart(3, '0')}` : time;
+        // Excel serial values represent wall time without a time zone.
+        if (format === 'xlsx') return new Date(`${date}T${preciseTime}Z`);
+        return `${date} ${preciseTime}`;
+      };
       const tableRows = function* (sheets) {
-        if (fillShortGaps) {
+        if (originalReadings) {
+          yield* originalExportRows(originalReadings, sheets, tableTime);
+          return;
+        }
+        if (stepMinutes === 5) {
           for (const { time, values } of fiveMinuteExportRows(exportRows, nodeColumns, sheets, from.getTime(), to.getTime())) {
-            const local = formatExportDateTime(time);
-            values[0] = format === 'xlsx' ? new Date(`${local.date}T${local.time}Z`) : `${local.date} ${local.time}`;
+            values[0] = tableTime(time);
             yield values;
           }
           return;
         }
         for (const [bucketTime, nodeRows] of buckets) {
-          const { date, time } = formatExportDateTime(bucketTime);
-          // Excel stores an unzoned serial. Encode the Vilnius wall time explicitly.
           const row = new Array(1 + nodes.length * sheets.length);
-          row[0] = format === 'xlsx' ? new Date(`${date}T${time}Z`) : `${date} ${time}`;
+          row[0] = tableTime(bucketTime);
           let populated = false;
           for (const [key, reading] of nodeRows) {
             const column = nodeColumns.get(key.toLowerCase());
@@ -3835,19 +3847,36 @@ app.get('/exports/measurements.csv', requireAuth, async (req, res) => {
           if (populated) yield row;
         }
       };
+      const timeColumnForNode = name => {
+        const header = `${name} · ${timeColumn.header}`;
+        return { header, width: Math.min(255, Math.max(timeColumn.width, header.length + 5)) };
+      };
       if (format === 'xlsx') {
         const { writeMeasurementWorkbook } = await import('./measurement-workbook.js');
         const sheets = metricSheets.map(sheet => ({
           name: sheet.name,
-          columns: [timeColumn, ...nodeHeaders.map(header => ({ header, width: Math.min(255, Math.max(20, header.length + 5)), decimals: sheet.decimals }))],
+          columns: [
+            ...(!rawResolution ? [timeColumn] : []),
+            ...nodeHeaders.flatMap(header => [
+              ...(rawResolution ? [timeColumnForNode(header)] : []),
+              { header, width: Math.min(255, Math.max(20, header.length + 5)), decimals: sheet.decimals }
+            ])
+          ],
           rows: tableRows([sheet]),
+          freezeFirstColumn: !rawResolution,
         }));
         const file = writeMeasurementWorkbook(sheets);
         res.setHeader('Content-Type', 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet');
         res.setHeader('Content-Disposition', `attachment; filename="${filename}"`);
         return res.send(file);
       }
-      const tableHeaders = [timeColumn.header, ...nodeHeaders.flatMap(header => metricSheets.map(sheet => `${header} · ${sheet.name}`))];
+      const tableHeaders = [
+        ...(!rawResolution ? [timeColumn.header] : []),
+        ...nodeHeaders.flatMap(header => [
+          ...(rawResolution ? [timeColumnForNode(header).header] : []),
+          ...metricSheets.map(sheet => `${header} · ${sheet.name}`)
+        ])
+      ];
       const tableLines = [tableHeaders.map(csvEscape).join(';')];
       for (const row of tableRows(metricSheets)) tableLines.push(row.map(csvEscape).join(';'));
       res.setHeader('Content-Type', 'text/csv; charset=utf-8');

@@ -29,3 +29,27 @@ export function* fiveMinuteExportRows(readings, nodeColumns, metrics, from, to) 
     yield { time, values };
   }
 }
+
+export function groupOriginalReadings(readings, nodeKeys) {
+  const groups = new Map(nodeKeys.map(key => [key, []]));
+  for (const reading of readings) groups.get(reading.dev_eui.toLowerCase())?.push(reading);
+  return [...groups.values()];
+}
+
+export function* originalExportRows(groupedReadings, metrics, formatTime) {
+  function* readingsForNode(readings) {
+    for (const reading of readings) {
+      const values = metrics.map(metric => metric.value(reading));
+      if (values.every(value => value === null || value === undefined)) continue;
+      yield [formatTime(reading.time), ...values];
+    }
+  }
+
+  const nodes = groupedReadings.map(readingsForNode);
+  const empty = Array(1 + metrics.length).fill(null);
+  while (true) {
+    const next = nodes.map(node => node.next());
+    if (next.every(result => result.done)) return;
+    yield next.flatMap(result => result.done ? empty : result.value);
+  }
+}

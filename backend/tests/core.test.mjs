@@ -514,7 +514,7 @@ test('measurement export can preserve every raw uplink and its reporting cadence
   const routeEnd = source.indexOf('\nfunction nodePointContext', routeStart);
   const route = source.slice(routeStart, routeEnd);
   assert.match(route, /requestedResolution === 'raw'/);
-  assert.match(route, /rawResolution \? measuredAt/);
+  assert.match(route, /yield\* originalExportRows/);
   assert.match(route, /m\.profile, m\.raw_object/);
   assert.match(route, /Reporting mode/);
   assert.match(route, /Expected interval \(s\)/);
