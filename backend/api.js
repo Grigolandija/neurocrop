@@ -3128,9 +3128,13 @@ async function getTelemetryEvents(devEuis, from, to, historyScope) {
   }));
 }
 
-async function getReportingModeTimeline(devEuis, from, to, historyScope) {
+async function getReportingModeTimeline(devEuis, from, to, historyScope, assignments) {
+  const entries = assignments.filter(event => event.assigned && !event.initial)
   const { rows } = await query(
-    `WITH seed_samples AS (
+    `WITH entries AS (
+       SELECT "devEui" AS dev_eui, "occurredAt" AS occurred_at
+       FROM jsonb_to_recordset($6::jsonb) AS entry("devEui" text, "occurredAt" timestamptz)
+     ), seed_samples AS (
        SELECT DISTINCT ON (m.dev_eui) m.time, m.dev_eui, m.profile
        FROM measurements m
        WHERE m.dev_eui = ANY($1)
@@ -3152,20 +3156,28 @@ async function getReportingModeTimeline(devEuis, from, to, historyScope) {
               dev_eui,
               profile,
               LAG(profile) OVER node_window AS previous_profile,
+              LAG(time) OVER node_window AS previous_time,
               ROW_NUMBER() OVER node_window AS sample_order
        FROM raw_samples
        WINDOW node_window AS (PARTITION BY dev_eui ORDER BY time ASC)
+     ), marked_samples AS (
+       SELECT *, EXISTS (
+         SELECT 1 FROM entries
+         WHERE entries.dev_eui=samples.dev_eui AND entries.occurred_at <= samples.time
+           AND (samples.previous_time IS NULL OR entries.occurred_at > samples.previous_time)
+       ) AS first_after_assignment
+       FROM samples
      )
      SELECT CASE WHEN sample_order=1 THEN GREATEST(time, $2) ELSE time END AS occurred_at,
             dev_eui,
             previous_profile,
             profile,
-            sample_order=1 AS initial
-     FROM samples
-     WHERE sample_order=1 OR previous_profile IS DISTINCT FROM profile
+            (sample_order=1 OR first_after_assignment) AS initial
+     FROM marked_samples
+     WHERE sample_order=1 OR previous_profile IS DISTINCT FROM profile OR first_after_assignment
      ORDER BY dev_eui ASC, occurred_at ASC
      LIMIT 1000`,
-    historyQueryParams(devEuis, from, to, historyScope)
+    [...historyQueryParams(devEuis, from, to, historyScope), JSON.stringify(entries)]
   );
   return rows.map((row) => ({
     occurredAt: row.occurred_at,
@@ -3173,6 +3185,46 @@ async function getReportingModeTimeline(devEuis, from, to, historyScope) {
     mode: row.profile,
     initial: row.initial === true,
     ...(row.previous_profile ? { from: row.previous_profile } : {})
+  }));
+}
+
+async function getReportingModeAssignments(organizationId, sectionId, devEuis, from, to) {
+  const { rows } = await query(
+    `WITH seed AS (
+       SELECT h.id, h.recorded_at, n.dev_eui, h.operation, h.snapshot
+       FROM unnest($3::text[]) AS n(dev_eui)
+       CROSS JOIN LATERAL (
+         SELECT id, recorded_at, operation, snapshot
+         FROM diagnostic_metadata_history
+         WHERE organization_id=$1 AND entity='nodes' AND entity_id=n.dev_eui
+           AND recorded_at < $4
+         ORDER BY recorded_at DESC, id DESC
+         LIMIT 1
+       ) h
+     ), snapshots AS (
+       SELECT * FROM seed
+       UNION ALL
+       SELECT id, recorded_at, entity_id, operation, snapshot
+       FROM diagnostic_metadata_history
+       WHERE organization_id=$1 AND entity='nodes' AND entity_id=ANY($3::text[])
+         AND recorded_at BETWEEN $4 AND $5
+     ), membership AS (
+       SELECT id, recorded_at, dev_eui, operation,
+              COALESCE(operation <> 'DELETE' AND snapshot->>'section_id' = $2, false) AS assigned
+       FROM snapshots
+     ), changes AS (
+       SELECT *, LAG(assigned) OVER (PARTITION BY dev_eui ORDER BY recorded_at, id) AS previous
+       FROM membership
+     )
+     SELECT dev_eui, recorded_at, assigned,
+            (recorded_at < $4 OR (previous IS NULL AND operation <> 'INSERT')) AS initial
+     FROM changes
+     WHERE previous IS DISTINCT FROM assigned
+     ORDER BY recorded_at, id`,
+    [organizationId, sectionId, devEuis, from, to]
+  );
+  return rows.map(({ dev_eui, recorded_at, assigned, initial }) => ({
+    devEui: normalizeDevEui(dev_eui), occurredAt: recorded_at, assigned, initial
   }));
 }
 
@@ -3215,8 +3267,12 @@ app.get('/analytics/section', requireAuth, async (req, res) => {
     const eventsPromise = measureAnalyticsSource(() => getTelemetryEvents(historyScope.allDevEuis, from, to, historyScope));
     const includeReportingModes = String(req.query.includeReportingModes || '').trim().toLowerCase() === 'true';
     const reportingModesPromise = includeReportingModes
-      ? measureAnalyticsSource(() => getReportingModeTimeline(historyScope.allDevEuis, from, to, historyScope))
-      : Promise.resolve({ value: [], durationMs: 0 });
+      ? measureAnalyticsSource(async () => {
+        const assignments = await getReportingModeAssignments(organizationId, section.id, historyScope.allDevEuis, from, to);
+        const modes = await getReportingModeTimeline(historyScope.allDevEuis, from, to, historyScope, assignments);
+        return [modes, assignments];
+      })
+      : Promise.resolve({ value: [[], []], durationMs: 0 });
     const [pointsResult, heatmapResult, eventsResult, reportingModesResult] = await Promise.all([
       pointsPromise,
       heatmapPointsPromise,
@@ -3235,7 +3291,7 @@ app.get('/analytics/section', requireAuth, async (req, res) => {
     const points = includeHourly ? pointsResult.value.points : pointsResult.value;
     const heatmapPoints = includeHourly ? pointsResult.value.hourly : heatmapResult.value;
     const events = eventsResult.value;
-    const reportingModes = reportingModesResult.value;
+    const [reportingModes, reportingModeAssignments] = reportingModesResult.value;
     const minutesByState = { optimal: 0, warning: 0, critical: 0 };
     points.forEach((point) => {
       const state = analyticsStateForValue(point.value, rule);
@@ -3267,7 +3323,8 @@ app.get('/analytics/section', requireAuth, async (req, res) => {
       },
       heatmap: heatmapPoints.map((point) => ({ ...point, state: analyticsStateForValue(point.value, rule) })),
       events,
-      reportingModes
+      reportingModes,
+      reportingModeAssignments
     });
   } catch (e) {
     console.error('[api] /analytics/section:', e.message);

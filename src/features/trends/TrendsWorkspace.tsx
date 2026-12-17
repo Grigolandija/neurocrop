@@ -7,6 +7,7 @@ import { ModalPortal } from '../../components/ModalPortal'
 import { getMetricDefinition } from '../../domain/metricRegistry'
 import { consumeTrendIntent, setDashboardContext, useDashboardState } from '../../state/dashboardStore'
 import { resolveTrendContext } from './resolveTrendContext'
+import { buildReportingModeLane, type ReportingModeAssignment } from './reportingModeTimeline'
 import { normalizeTrendPoints, numericTrendValue, type NormalizedTrendPoint } from './trendData'
 import { installEChartsEngine } from '../../vendor/echartsEngine'
 import {
@@ -196,10 +197,21 @@ function reportingModeRecords(payload: JsonRecord | null): ReportingModeRecord[]
   }).sort((left, right) => new Date(left.occurredAt).getTime() - new Date(right.occurredAt).getTime())
 }
 
+function reportingModeAssignments(payload: JsonRecord | null) {
+  const records = Array.isArray(payload?.reportingModeAssignments) ? payload.reportingModeAssignments : []
+  return records.flatMap((record: JsonRecord): Array<ReportingModeAssignment & { devEui: string }> => {
+    const devEui = text(record.devEui).trim().toLowerCase()
+    const occurredAt = text(record.occurredAt)
+    if (!devEui || !Number.isFinite(Date.parse(occurredAt)) || typeof record.assigned !== 'boolean') return []
+    return [{ devEui, occurredAt, assigned: record.assigned, initial: record.initial === true }]
+  })
+}
+
 function reportingModeLabel(mode: string, lithuanian: boolean) {
   const normalized = mode.trim().toLowerCase().replaceAll('-', '_')
   if (normalized === 'normal') return lithuanian ? 'Normalus' : 'Normal'
   if (normalized === 'intensive') return lithuanian ? 'Intensyvus' : 'Intensive'
+  if (normalized === 'outside') return lithuanian ? 'Dar nepriskirtas šiai zonai' : 'Not assigned to this area'
   if (!normalized || normalized === 'unknown') return lithuanian ? 'Nežinomas' : 'Unknown'
   return normalized.replaceAll('_', ' ').replace(/^./, (character) => character.toUpperCase())
 }
@@ -530,7 +542,8 @@ function ModeTransitionMarkers({ records, nodes, from, to, lithuanian, locale }:
   </div>
 }
 
-function ReportingModeTimeline({ records, nodes, from, to, lithuanian, locale }: {
+function ReportingModeTimeline({ records, assignments, nodes, from, to, lithuanian, locale }: {
+  assignments: Array<ReportingModeAssignment & { devEui: string }>
   records: ReportingModeRecord[]
   nodes: NodeOption[]
   from: string
@@ -541,28 +554,23 @@ function ReportingModeTimeline({ records, nodes, from, to, lithuanian, locale }:
   const rangeStart = new Date(from).getTime()
   const rangeEnd = new Date(to).getTime()
   if (!nodes.length || !Number.isFinite(rangeStart) || !Number.isFinite(rangeEnd) || rangeEnd <= rangeStart) return null
-  const lanes = nodes.map((node) => {
-    const nodeRecords = records.filter((record) => record.devEui === node.devEui)
-    const segments: Array<{ start: number; end: number; mode: string }> = []
-    let cursor = rangeStart
-    let mode = 'unknown'
-    nodeRecords.forEach((record) => {
-      const timestamp = Math.max(rangeStart, Math.min(rangeEnd, new Date(record.occurredAt).getTime()))
-      if (!Number.isFinite(timestamp)) return
-      if (timestamp > cursor) segments.push({ start: cursor, end: timestamp, mode })
-      mode = record.mode
-      cursor = Math.max(cursor, timestamp)
-    })
-    if (cursor < rangeEnd) segments.push({ start: cursor, end: rangeEnd, mode })
-    return { node, segments, available: nodeRecords.length > 0 }
-  })
-  const hasKnownMode = lanes.some((lane) => lane.available)
+  const lanes = nodes.map(node => ({
+    node,
+    ...buildReportingModeLane(
+      records.filter(record => record.devEui === node.devEui),
+      assignments.filter(assignment => assignment.devEui === node.devEui),
+      rangeStart,
+      rangeEnd,
+    ),
+  }))
+  const hasHistory = lanes.some(lane => lane.segments.some(segment => segment.mode !== 'unknown') || lane.assignmentTimes.length > 0)
+  const formatAssignmentTime = new Intl.DateTimeFormat(locale, { dateStyle: 'medium', timeStyle: 'medium' })
   return <section className="nc-reporting-mode-timeline" aria-label={tx("Reporting mode timeline")}>
     <header>
       <span><strong>{tx("Reporting mode")}</strong><small>{tx("Confirmed by Node telemetry")}</small></span>
       <span className="nc-reporting-mode-legend"><i data-mode="normal" />{tx("Normal")}<i data-mode="intensive" />{tx("Intensive")}</span>
     </header>
-    {hasKnownMode ? <div className="nc-reporting-mode-lanes">{lanes.map(({ node, segments }) => <div className="nc-reporting-mode-lane" key={node.devEui}>
+    {hasHistory ? <div className="nc-reporting-mode-lanes">{lanes.map(({ node, segments, assignmentTimes }) => <div className="nc-reporting-mode-lane" key={node.devEui}>
       <strong>{node.name}</strong>
       <div>{segments.map((segment, index) => {
         const width = (segment.end - segment.start) / (rangeEnd - rangeStart) * 100
@@ -573,8 +581,18 @@ function ReportingModeTimeline({ records, nodes, from, to, lithuanian, locale }:
           style={{ left: `${left}%`, width: `${width}%` }}
           title={`${modeLabel} · ${new Date(segment.start).toLocaleString(locale, { dateStyle: 'short', timeStyle: 'short' })}–${new Date(segment.end).toLocaleString(locale, { dateStyle: 'short', timeStyle: 'short' })}`}
           key={`${segment.start}-${segment.end}-${index}`}
-        >{width >= 9 ? modeLabel : ''}</span>
-      })}</div>
+        >{width >= (segment.mode === 'outside' ? 22 : 9) ? modeLabel : ''}</span>
+      })}{assignmentTimes.map(timestamp => <i
+        className="nc-reporting-assignment-marker"
+        style={{ left: `${(timestamp - rangeStart) / (rangeEnd - rangeStart) * 100}%` }}
+        key={timestamp}
+        title={`${lithuanian ? 'Priskirtas zonai' : 'Assigned to area'} · ${formatAssignmentTime.format(timestamp)}`}
+      />)}</div>
+      {assignmentTimes.length > 0 && <small className="nc-reporting-assignment-times">
+        {lithuanian ? 'Priskirtas zonai' : 'Assigned to area'} · {assignmentTimes.map(timestamp => (
+          <time dateTime={new Date(timestamp).toISOString()} key={timestamp}>{formatAssignmentTime.format(timestamp)}</time>
+        ))}
+      </small>}
     </div>)}</div> : <p>{tx("Reporting mode history is unavailable for the selected Nodes.")}</p>}
   </section>
 }
@@ -1871,7 +1889,7 @@ function TrendWorkspaceView({ focusedId }: { focusedId: string }) {
               : <TrendChartErrorBoundary key={`${selectedSection.id}-${metricSelectionKey}-${range}-${refreshToken}-single`}><TrendChart series={chartSeries} metric={selectedMetric} target={chartTarget} range={range} timeBounds={historyWindow.timeBounds} dayNightSchedule={chartDayNightSchedule} eventTime={eventTime} /></TrendChartErrorBoundary>
           : <div className="nc-trends-empty" data-state={chartStatus}><i className={`fa-solid ${chartStatus === 'loading' ? 'fa-spinner fa-spin' : chartStatus === 'error' ? 'fa-triangle-exclamation' : 'fa-chart-line'}`} /><strong>{chartEmptyTitle}</strong><span>{chartEmptyDetail}</span></div>}
         {scope === 'nodes' && chartStatus === 'ready' && reportingModeFrom && reportingModeTo
-          ? <ReportingModeTimeline records={reportingModes} nodes={selectedModeNodes} from={reportingModeFrom} to={reportingModeTo} lithuanian={lithuanian} locale={locale} />
+          ? <ReportingModeTimeline records={reportingModes} assignments={reportingModeAssignments(analytics)} nodes={selectedModeNodes} from={reportingModeFrom} to={reportingModeTo} lithuanian={lithuanian} locale={locale} />
           : null}
       </article>
     </section>

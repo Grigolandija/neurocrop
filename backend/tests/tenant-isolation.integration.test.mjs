@@ -80,11 +80,23 @@ test('tenant A cannot discover or access tenant B resources', { skip: !configure
   for (const path of [
     `/readings/latest?sectionId=${encodeURIComponent(sectionB.id)}`,
     `/history?sectionId=${encodeURIComponent(sectionB.id)}&metric=airTemp`,
-    `/analytics/section?sectionId=${encodeURIComponent(sectionB.id)}&metric=airTemp&range=24h`,
+    `/analytics/section?sectionId=${encodeURIComponent(sectionB.id)}&metric=airTemp&range=24h&includeReportingModes=true`,
     `/exports/measurements.csv?sectionId=${encodeURIComponent(sectionB.id)}`
   ]) {
     const response = await api(cookieA, path);
     assert.equal(response.status, 404, `Cross-tenant read was not hidden for ${path}`);
+  }
+
+  const sectionA = dashboardA.sites?.flatMap(area => area.zones || []).find(section => section.batteryNodes?.length);
+  assert.ok(sectionA, 'Tenant A fixture must contain an assigned Node');
+  const analytics = await json(cookieA,
+    `/analytics/section?sectionId=${encodeURIComponent(sectionA.id)}&metric=airTemp&range=24h&includeReportingModes=true`);
+  assert.ok(Array.isArray(analytics.reportingModeAssignments));
+  assert.ok(Array.isArray(analytics.reportingModes));
+  for (const assignment of analytics.reportingModeAssignments) {
+    assert.equal(idsB.nodeIds.has(assignment.devEui), false, 'Another tenant’s reporting assignment was exposed');
+    assert.equal(typeof assignment.assigned, 'boolean');
+    assert.ok(Number.isFinite(Date.parse(assignment.occurredAt)));
   }
 
   const areaPatch = await api(cookieA, `/areas/${encodeURIComponent(areaB.id)}`, {

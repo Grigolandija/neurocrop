@@ -440,6 +440,9 @@ body.designer-app .nc-trends-section-search input {
 .designer-app .nc-reporting-mode-legend i[data-mode="intensive"],
 .designer-app .nc-reporting-mode-lane [data-mode="intensive"] { background: #cfe2eb; color: #315e75; }
 .designer-app .nc-reporting-mode-lane [data-mode="unknown"] { background: repeating-linear-gradient(135deg, #eef1ee 0 5px, #e1e5e1 5px 10px); color: #77827c; }
+.designer-app .nc-reporting-mode-lane [data-mode="outside"] { background: #e7ecee; color: #435d65; }
+.designer-app .nc-reporting-assignment-marker { position: absolute; top: 0; bottom: 0; width: 2px; background: #42636f; }
+.designer-app .nc-reporting-assignment-times { grid-column: 2; display: flex; flex-wrap: wrap; gap: 2px 6px; margin-top: -6px; color: var(--trends-muted); font-size: var(--type-caption); }
 .designer-app .nc-reporting-mode-lanes { display: grid; gap: 7px; }
 .designer-app .nc-reporting-mode-lane { display: grid; grid-template-columns: 108px minmax(0, 1fr); align-items: center; gap: 10px; }
 .designer-app .nc-reporting-mode-lane > strong { overflow: hidden; color: #56655d; font-size: var(--type-caption); font-weight: var(--weight-semibold); text-overflow: ellipsis; white-space: nowrap; }
