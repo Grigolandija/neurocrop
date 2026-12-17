@@ -1,3 +1,4 @@
+import { getMetricDefinition } from '../../domain/metricRegistry'
 import { installEChartsEngine } from '../../vendor/echartsEngine'
 import { numericTrendValue, type MeasuredPoint } from './trendData'
 
@@ -260,15 +261,24 @@ export function aggregationLabel(minutes: number, metricKey: string) {
   return `${duration} ${lt ? 'vidurkis' : 'average'}`
 }
 
-export function withTrendGaps<T extends [number, ...(number | null)[]]>(points: T[], stepMinutes: number) {
-  const maximumGap = stepMinutes * 60_000 * 1.5
+export function withTrendGaps<T extends [number, ...(number | null)[]]>(points: T[], stepMinutes: number, metricKey = '') {
+  const bucketMs = stepMinutes * 60_000
+  const expectedMs = (getMetricDefinition(metricKey)?.intervalSec ?? 0) * 1000
+  // Empty buckets are expected when a probe reports less often than we aggregate.
+  const maximumGap = Math.max(bucketMs, expectedMs) * 1.5
   const line: Array<T | [number, null]> = []
   for (const point of points) {
     const previous = line.at(-1)
-    if (previous && point[0] - previous[0] > maximumGap) line.push([previous[0] + stepMinutes * 60_000, null])
+    if (previous && point[0] - previous[0] > maximumGap) line.push([previous[0] + bucketMs, null])
     line.push(point)
   }
   return line
+}
+
+export function isolatedTrendPointIndexes(data: readonly (readonly [number, ...(number | null)[]])[]) {
+  return new Set(data.flatMap((point, index) =>
+    point[1] != null && data[index - 1]?.[1] == null && data[index + 1]?.[1] == null ? [index] : [],
+  ))
 }
 
 export function maximumMarker(peak: MeasuredPoint | undefined, metric: TrendMetric, color: string, rightHalf: boolean) {
@@ -423,10 +433,10 @@ export function buildTrendChartOption(input: TrendChartInput) {
     series: prepared.map((item, index) => {
       const rawValues = item.normalized.map((point) => point.value)
       const values = displayed[index]
-      const isolated = new Set(values.flatMap((value, pointIndex) =>
-        Number.isFinite(value) && !Number.isFinite(values[pointIndex - 1]) && !Number.isFinite(values[pointIndex + 1])
-          ? [pointIndex] : [],
-      ))
+      const data = withTrendGaps(item.normalized.map((point, pointIndex): [number, number | null, number | null] => [
+        Math.max(point.timestamp, input.timeBounds?.[0] ?? point.timestamp), Number.isFinite(values[pointIndex]) ? values[pointIndex] : null, Number.isFinite(rawValues[pointIndex]) ? rawValues[pointIndex] : null,
+      ]), stepMinutes, metric.key)
+      const isolated = isolatedTrendPointIndexes(data)
       const rightHalf = Boolean(item.peak && timestampExtent && Date.parse(item.peak.observedAt) >= (timestampExtent[0] + timestampExtent[1]) / 2)
       const color = colors[index]
       const firstSeries = index === 0
@@ -450,9 +460,7 @@ export function buildTrendChartOption(input: TrendChartInput) {
         animation: false,
         lineStyle: { width: 2, cap: 'round', join: 'round' },
         emphasis: { focus: prepared.length > 1 ? 'series' : 'none' },
-        data: withTrendGaps(item.normalized.map((point, pointIndex): [number, number | null, number | null] => [
-          Math.max(point.timestamp, input.timeBounds?.[0] ?? point.timestamp), Number.isFinite(values[pointIndex]) ? values[pointIndex] : null, Number.isFinite(rawValues[pointIndex]) ? rawValues[pointIndex] : null,
-        ]), stepMinutes),
+        data,
         markArea: firstSeries && (nightAreas.length || hasVisibleTargetBand) ? {
           silent: true,
           data: [

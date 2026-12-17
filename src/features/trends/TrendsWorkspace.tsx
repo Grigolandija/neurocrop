@@ -19,6 +19,7 @@ import {
   maximumMarker,
   renderTrendChart,
   withTrendGaps,
+  isolatedTrendPointIndexes,
   type TrendDayNightSchedule,
 } from './sharedTrendChart'
 import '../../styles/trends-workspace.css'
@@ -773,21 +774,25 @@ function MultiMetricChart({ items, range, timeBounds, dayNightSchedule, eventTim
               ]]
             : []),
         ]
+        const data = withTrendGaps(item.points.map((point): [number, number | null] => [
+          Math.max(Date.parse(point.observedAt), timeBounds[0]), Number.isFinite(point.value) ? point.value : null,
+        ]), rangeConfig[range].stepMinutes, item.metric.key)
+        const isolated = isolatedTrendPointIndexes(data)
+        const showAllSamples = item.points.filter(point => Number.isFinite(point.value)).length <= 12
         return {
           name: item.metric.label,
           type: 'line',
           xAxisIndex: stacked ? index : 0,
           yAxisIndex: index,
-          showSymbol: item.points.filter(point => Number.isFinite(point.value)).length <= 12,
+          showSymbol: showAllSamples || isolated.size > 0,
+          symbolSize: (_value: unknown, { dataIndex }: { dataIndex: number }) => showAllSamples || isolated.has(dataIndex) ? 7 : 0,
           smooth: false,
           connectNulls: false,
           animation: false,
           lineStyle: { width: 2, cap: 'round', join: 'round' },
           emphasis: { focus: 'series' },
           tooltip: { valueFormatter: (value: unknown) => `${formatValues[index](Number(value))} ${item.metric.unit}` },
-          data: withTrendGaps(item.points.map((point): [number, number | null] => [
-            Math.max(Date.parse(point.observedAt), timeBounds[0]), Number.isFinite(point.value) ? point.value : null,
-          ]), rangeConfig[range].stepMinutes),
+          data,
           markPoint: maximumMarker(peak, item.metric, item.color, rightHalf),
           markArea: areas.length ? { silent: true, data: areas } : undefined,
           markLine: item.target || (eventTime && (stacked || index === 0)) ? {
@@ -868,7 +873,7 @@ function TrendWorkspaceView({ focusedId }: { focusedId: string }) {
   const sectionMetric = useRef<string | null>(null)
   const [trendNodeMap, setTrendNodeMap] = useState<TrendNodeMapState>({ areaId: '', status: 'empty', configured: false, ratio: 1.8, nodes: [], objects: [], error: '' })
   const trendNodeMapAreaRef = useRef('')
-  const [nodeSeries, setNodeSeries] = useState<ChartInput[]>([])
+  const [nodeSeries, setNodeSeries] = useState<Record<string, ChartInput[]>>({})
   const [nodeHistoryLoading, setNodeHistoryLoading] = useState(false)
   const [nodeHistoryError, setNodeHistoryError] = useState('')
   const [points, setPoints] = useState<Point[]>([])
@@ -916,8 +921,8 @@ function TrendWorkspaceView({ focusedId }: { focusedId: string }) {
     || sections[0]
   const selectedMetric = metrics.find((metric) => metric.key === metricKey) || metrics[0]
   const activeMetricKeys = useMemo(
-    () => compare || scope === 'nodes' ? [metricKey] : [metricKey, ...secondaryMetricKeys.filter((key) => key !== metricKey)].slice(0, 3),
-    [compare, scope, metricKey, secondaryMetricKeys],
+    () => compare ? [metricKey] : [metricKey, ...secondaryMetricKeys.filter((key) => key !== metricKey)].slice(0, 3),
+    [compare, metricKey, secondaryMetricKeys],
   )
   const metricSelectionKey = activeMetricKeys.join(',')
   const areas = useMemo(() => [...new Map(sections.map((section) => [section.areaId, section.areaName])).entries()], [sections])
@@ -982,7 +987,10 @@ function TrendWorkspaceView({ focusedId }: { focusedId: string }) {
         const keys = Array.isArray(reported) ? reported : null
         setNodeMetricHistory({ window: historyWindow, nodes: selectedHistoryNodes, keys })
         const firstMeasured = metrics.find(metric => keys?.includes(metric.key))
-        if (firstMeasured) setMetricKey(current => keys?.includes(current) ? current : firstMeasured.key)
+        if (firstMeasured && keys) {
+          setMetricKey(current => keys.includes(current) ? current : firstMeasured.key)
+          setSecondaryMetricKeys(current => current.filter(key => keys.includes(key)))
+        }
       })
       .catch(() => {
         if (active) setNodeMetricHistory({ window: historyWindow, nodes: selectedHistoryNodes, keys: null })
@@ -1013,7 +1021,7 @@ function TrendWorkspaceView({ focusedId }: { focusedId: string }) {
   const comparisonOptions = displayedAreaSections.filter(section =>
     section.available.has(metricKey) || historicalMetrics.get(section.id)?.has(metricKey) || (section.id === selectedSection?.id && metricKey === 'soilEc' && !!ecHistory?.measured))
   const rootMetrics = rootPreset.filter(key => availableMetrics.some(metric => metric.key === key)
-    && (key !== 'soilEc' || (ecReady && ecHistory.measured) || selectedSection?.measured.has('soilEc')))
+    && (scope === 'nodes' || key !== 'soilEc' || (ecReady && ecHistory.measured) || selectedSection?.measured.has('soilEc')))
   const climateMetrics = climatePreset.filter(key => availableMetrics.some(metric => metric.key === key))
   const exportAvailableMetricKeys = useMemo(() => {
     const available = new Set<string>()
@@ -1236,7 +1244,7 @@ function TrendWorkspaceView({ focusedId }: { focusedId: string }) {
       })
       return
     }
-    const requestedMetricKeys = compare || scope === 'nodes' ? [metricKey] : activeMetricKeys
+    const requestedMetricKeys = activeMetricKeys
     let active = true
     queueMicrotask(() => {
       if (!active) return
@@ -1367,7 +1375,7 @@ function TrendWorkspaceView({ focusedId }: { focusedId: string }) {
   useEffect(() => {
     if (scope !== 'nodes') {
       queueMicrotask(() => {
-        setNodeSeries([])
+        setNodeSeries({})
         setNodeHistoryLoading(false)
         setNodeHistoryError('')
       })
@@ -1398,7 +1406,7 @@ function TrendWorkspaceView({ focusedId }: { focusedId: string }) {
   useEffect(() => {
     if (scope !== 'nodes' || !selectedSection || !selectedNodeIds.length) {
       queueMicrotask(() => {
-        setNodeSeries([])
+        setNodeSeries({})
         setNodeHistoryLoading(false)
         setNodeHistoryError('')
       })
@@ -1411,7 +1419,7 @@ function TrendWorkspaceView({ focusedId }: { focusedId: string }) {
       setNodeHistoryLoading(true)
       setNodeHistoryError('')
     })
-    Promise.all(selectedNodes.map((node, index) => historyWindow.load(metricKey, node.devEui).then((payload) => {
+    const loadNodeSeries = (key: string) => Promise.all(selectedNodes.map((node, index) => historyWindow.load(key, node.devEui).then((payload) => {
       const response = payload as JsonRecord
       const responseDevEui = text(response.devEui).trim().toLowerCase()
       const aggregation = text(response.aggregation)
@@ -1440,16 +1448,19 @@ function TrendWorkspaceView({ focusedId }: { focusedId: string }) {
         color: chartColors[(index + 1) % chartColors.length],
       },
       failed: true,
-    })))).then((results) => {
+    }))))
+    Promise.all(activeMetricKeys.map(async (key) => [key, await loadNodeSeries(key)] as const)).then((results) => {
       if (!active) return
-      setNodeSeries(results.filter((result) => !result.failed).map((result) => result.series))
-      setNodeHistoryError(results.some((result) => result.failed)
+      setNodeSeries(Object.fromEntries(results.map(([key, series]) => [
+        key, series.filter((result) => !result.failed).map((result) => result.series),
+      ])))
+      setNodeHistoryError(results.some(([, series]) => series.some((result) => result.failed))
         ? 'Node history is unavailable because the API has not applied the Node filter.'
         : '')
       setNodeHistoryLoading(false)
     })
     return () => { active = false }
-  }, [metricKey, historyWindow, scope, sectionNodes, selectedNodeIds, selectedSection])
+  }, [activeMetricKeys, historyWindow, scope, sectionNodes, selectedNodeIds, selectedSection])
 
   const values = points.map((point) => point.value).filter(Number.isFinite)
   const current = values.at(-1) ?? null
@@ -1486,12 +1497,17 @@ function TrendWorkspaceView({ focusedId }: { focusedId: string }) {
   const selectedAggregationKey = sectionAggregationLabel(metricAggregations[metricKey])
   const selectedAggregationLabel = tx(selectedAggregationKey)
   const sectionSeries = { name: `${selectedSection?.name || 'Selected section'} · ${selectedAggregationLabel}`, points, color: chartColors[0] }
-  const chartSeries = scope === 'nodes'
-    ? showSectionAggregate ? [sectionSeries, ...nodeSeries] : nodeSeries
-    : compare && comparison.length > 1
-      ? comparison
-      : [sectionSeries]
-  const chartHasData = chartSeries.some((series) => series.points.some(point => Number.isFinite(point.value)))
+  const nodeCharts = activeMetricKeys.map((key) => {
+    const metric = metrics.find(item => item.key === key) || selectedMetric
+    const aggregation = tx(sectionAggregationLabel(metricAggregations[key]))
+    const aggregate = { name: `${selectedSection?.name || 'Selected section'} · ${aggregation}`, points: metricHistories[key] || [], color: chartColors[0] }
+    const sensors = nodeSeries[key] || []
+    const series = showSectionAggregate ? [aggregate, ...sensors] : sensors
+    return { metric, series, target: profileRange(profiles, selectedSection?.profileId || '', key),
+      hasData: series.some(item => item.points.some(point => Number.isFinite(point.value))) }
+  })
+  const chartSeries = compare && comparison.length > 1 ? comparison : [sectionSeries]
+  const chartHasData = nodeCharts.some(chart => chart.hasData)
   const chartStatus: LoadState = scope === 'nodes'
     ? status === 'loading' || nodeHistoryLoading
       ? 'loading'
@@ -1548,7 +1564,7 @@ function TrendWorkspaceView({ focusedId }: { focusedId: string }) {
     setComparisonStatus('empty')
     setComparisonError('')
     setComparisonIds([])
-    setNodeSeries([])
+    setNodeSeries({})
     setPoints([])
     setMetricHistories({})
     setMetricAggregations({})
@@ -1572,7 +1588,7 @@ function TrendWorkspaceView({ focusedId }: { focusedId: string }) {
 
   function toggleMetric(nextMetricKey: string) {
     const selectedKeys = activeMetricKeys
-    if (compare || scope === 'nodes') {
+    if (compare) {
       setMetricKey(nextMetricKey)
       return
     }
@@ -1827,18 +1843,18 @@ function TrendWorkspaceView({ focusedId }: { focusedId: string }) {
 
     <section className="nc-trends-metric-controls">
       <div className="nc-trends-metric-presets">
-        <span>{focusedId ? tx('Metric') : scope === 'nodes' ?tx("Select one parameter to compare between nodes") : compare ?tx("Select one parameter for comparison") : lithuanian ? `Pasirinkite iki 3 parametrų · pasirinkta ${activeMetricKeys.length}/3` : `Select up to 3 parameters · ${activeMetricKeys.length}/3 selected`}</span>
-        {scope === 'section' && !compare ? <div>
+        <span>{compare ?tx("Select one parameter for comparison") : lithuanian ? `Pasirinkite iki 3 parametrų · pasirinkta ${activeMetricKeys.length}/3` : `Select up to 3 parameters · ${activeMetricKeys.length}/3 selected`}</span>
+        {!compare ? <div>
           <button type="button" disabled={!climateMetrics.length} onClick={() => applyMetricPreset(climateMetrics)}>{tx("Climate")}</button>
           <button type="button" disabled={!rootMetrics.length} onClick={() => applyMetricPreset(rootMetrics)}>{tx("Root zone")}</button>
-          {!rootMetrics.length && <small>{!ecReady ? (lithuanian ? 'Tikrinamas dirvos EC…' : 'Checking substrate EC…') : (lithuanian ? 'Šakninės zonos duomenų nėra' : 'No root-zone data')}</small>}
+          {!rootMetrics.length && <small>{scope === 'section' && !ecReady ? (lithuanian ? 'Tikrinamas dirvos EC…' : 'Checking substrate EC…') : (lithuanian ? 'Šakninės zonos duomenų nėra' : 'No root-zone data')}</small>}
         </div> : null}
       </div>
       {scope === 'nodes' && !availableMetrics.length && <span role="status">{tx(nodeMetricsReady ? 'No measurements in the selected period.' : 'Loading…')}</span>}
       <nav className="nc-trends-metrics" aria-label={tx("Metric")}>{availableMetrics.map((metric) => {
-        const selectedIndex = (compare || scope === 'nodes' ? [metricKey] : activeMetricKeys).indexOf(metric.key)
+        const selectedIndex = activeMetricKeys.indexOf(metric.key)
         const selected = selectedIndex >= 0
-        const selectionLimitReached = scope === 'section' && !compare && !selected && activeMetricKeys.length >= 3
+        const selectionLimitReached = !compare && !selected && activeMetricKeys.length >= 3
         return <button type="button" data-active={selected} aria-pressed={selected} disabled={selectionLimitReached} title={selectionLimitReached ? 'Remove a selected parameter before adding another.' : undefined} onClick={() => toggleMetric(metric.key)} key={metric.key}>
           <i className={`fa-solid ${metric.icon}`} />
           <span>{tx(metric.short)}</span>
@@ -1868,7 +1884,7 @@ function TrendWorkspaceView({ focusedId }: { focusedId: string }) {
 
     <section className="nc-trends-main">
       <article className="nc-trends-chart-card" ref={chartCard}>
-        <header><div><p>{focusedId ? tx('Measured history') : scope === 'nodes' ?tx("Node comparison") : compare ?tx("Section comparison") : activeMetricKeys.length > 1 ?tx("Combined measured history") :tx("Measured history")}</p><h2>{scope === 'nodes' || compare || activeMetricKeys.length === 1 ? tx(selectedMetric.label) : activeMetricKeys.map((key) => metrics.find((metric) => metric.key === key)?.short).filter(Boolean).join(' · ')}</h2><span>{selectedSection?.areaName} · {focusedNode ? focusedNode.name : scope === 'nodes' ? showSectionAggregate ? `${selectedSection?.name} · ${selectedAggregationKey === 'section peak' ? tx('Section peak') : tx('Section average')} + ${selectedNodeIds.length} ${tx('Nodes')}` : `${selectedNodeIds.length} ${tx('Nodes')}` : compare ? `${comparisonIds.length} ${tx('Sections')} · ${tx('one parameter')}` : selectedSection?.name}</span></div><span className="nc-trends-updated">{chartStatus === 'loading' ?tx("Loading…") : updatedAt ? `${lithuanian ? 'Atnaujinta' : 'Updated'} ${updatedAt.toLocaleTimeString(locale, { hour: '2-digit', minute: '2-digit' })}` :tx("Not updated")}</span></header>
+        <header><div><p>{focusedId ? tx('Measured history') : scope === 'nodes' ?tx("Node comparison") : compare ?tx("Section comparison") : activeMetricKeys.length > 1 ?tx("Combined measured history") :tx("Measured history")}</p><h2>{compare || activeMetricKeys.length === 1 ? tx(selectedMetric.label) : activeMetricKeys.map((key) => metrics.find((metric) => metric.key === key)?.short).filter(Boolean).join(' · ')}</h2><span>{selectedSection?.areaName} · {focusedNode ? focusedNode.name : scope === 'nodes' ? `${selectedNodeIds.length} ${tx('Nodes')}` : compare ? `${comparisonIds.length} ${tx('Sections')} · ${tx('one parameter')}` : selectedSection?.name}</span></div><span className="nc-trends-updated">{chartStatus === 'loading' ?tx("Loading…") : updatedAt ? `${lithuanian ? 'Atnaujinta' : 'Updated'} ${updatedAt.toLocaleTimeString(locale, { hour: '2-digit', minute: '2-digit' })}` :tx("Not updated")}</span></header>
         {chartStatus === 'ready' && <div className="nc-trends-chart-key">
           <strong>{tx('Line')} · {[...new Set(activeMetricKeys.map(key => aggregationLabel(rangeConfig[range].stepMinutes, key)))].join(' · ')}</strong>
           {chartDayNightSchedule && <span className="nc-trends-night-key">{lithuanian ? 'Nakties laikas' : 'Night hours'}</span>}
@@ -1881,7 +1897,14 @@ function TrendWorkspaceView({ focusedId }: { focusedId: string }) {
         </div> : null}
         {selectedSection && chartStatus === 'ready'
           ? scope === 'nodes'
-            ? <TrendChartErrorBoundary key={`${selectedSection.id}-${metricSelectionKey}-${range}-${refreshToken}-nodes`}><TrendChart series={chartSeries} metric={selectedMetric} target={chartTarget} range={range} timeBounds={historyWindow.timeBounds} dayNightSchedule={chartDayNightSchedule} eventTime={eventTime} modeRecords={reportingModes} modeNodes={selectedModeNodes} lithuanian={lithuanian} locale={locale} /></TrendChartErrorBoundary>
+            ? nodeCharts.map(({ metric, series, target, hasData }) => (
+              <section key={metric.key} className={nodeCharts.length > 1 ? 'nc-trends-node-chart-compact' : undefined} aria-label={tx(metric.label)}>
+                {nodeCharts.length > 1 && <h3 className="nc-trends-node-chart-heading">{tx(metric.label)}</h3>}
+                {hasData
+                  ? <TrendChartErrorBoundary key={`${selectedSection.id}-${range}-${refreshToken}-${metric.key}`}><TrendChart series={series} metric={metric} target={target} range={range} timeBounds={historyWindow.timeBounds} dayNightSchedule={chartDayNightSchedule} eventTime={eventTime} modeRecords={reportingModes} modeNodes={selectedModeNodes} lithuanian={lithuanian} locale={locale} /></TrendChartErrorBoundary>
+                  : <p className="nc-trends-node-chart-heading">{tx("No measurements in the selected period.")}</p>}
+              </section>
+            ))
             : compare
             ? <TrendChartErrorBoundary key={`${selectedSection.id}-${metricSelectionKey}-${range}-${refreshToken}-compare`}><TrendChart series={chartSeries} metric={selectedMetric} target={chartTarget} range={range} timeBounds={historyWindow.timeBounds} dayNightSchedule={chartDayNightSchedule} eventTime={eventTime} /></TrendChartErrorBoundary>
             : activeMetricKeys.length > 1

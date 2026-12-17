@@ -666,3 +666,6 @@ body.designer-app .nc-trends-section-search input {
 .nc-trends-export-diagnostics { display: flex; align-items: center; gap: 8px; color: var(--color-text-secondary); font-size: var(--type-caption); }
 .nc-trends-export-resolution label small { white-space: normal; }
 .nc-trends-distribution-empty { padding-inline: 16px; color: var(--trends-muted); font-size: var(--type-body-sm); }
+.nc-trends-node-chart-heading { margin: 0; padding: 14px 16px 0; color: var(--trends-ink); font-size: var(--type-body-sm); }
+.nc-trends-node-chart-compact + .nc-trends-node-chart-compact { border-top: 1px solid var(--trends-line); }
+.designer-app .nc-trends-node-chart-compact .nc-trends-chart { height: 320px; min-height: 320px; }

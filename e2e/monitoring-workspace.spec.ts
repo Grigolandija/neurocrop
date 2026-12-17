@@ -112,6 +112,9 @@ test('sensor metrics use node history when the section only lists battery', asyn
     const axis = engine?.getInstanceByDom(element)?.getOption().xAxis[0]
     return axis ? axis.max - axis.min : null
   })).toBe(24 * 60 * 60 * 1000)
+  await page.getByRole('button', { name: 'Climate', exact: true }).click()
+  await expect(page.getByRole('img', { name: 'Air temperature, 24h trend' })).toBeVisible()
+  await expect(page.getByRole('img', { name: 'Relative humidity, 24h trend' })).toBeVisible()
 })
 
 test('Readings keeps incubator CO₂ on its node row when there is no section average', async ({ page }) => {

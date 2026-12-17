@@ -22,6 +22,26 @@ const point = (hour: number, value: number) => ({
 })
 
 describe('shared trend chart', () => {
+  it('joins normal CO2 cadence but still breaks at a missed report', () => {
+    const minute = 60_000
+    const points: Array<[number, number]> = [[0, 511], [30 * minute, 516], [70 * minute, 520], [130 * minute, 525]]
+    expect(withTrendGaps(points, 10, 'co2')).toEqual([
+      points[0], points[1], points[2], [80 * minute, null], points[3],
+    ])
+    expect(withTrendGaps(points.slice(0, 2), 10, 'airTemp')).toEqual([points[0], [10 * minute, null], points[1]])
+  })
+
+  it('draws every isolated sample when gaps are inserted between valid buckets', () => {
+    const option = buildTrendChartOption({
+      metric: temperature, series: [{ name: 'Node', points: [point(10, 20), point(11, 21), point(12, 20)] }],
+      rangeKey: '24h', stepMinutes: 10, target: null,
+    })
+    const series = option?.series[0]
+    expect(series?.showSymbol).toBe(true)
+    expect(series?.data.map(point => point[1])).toEqual([20, null, 21, null, 20])
+    expect(series?.data.map((_, dataIndex) => series.symbolSize(undefined, { dataIndex }))).toEqual([7, 0, 7, 0, 7])
+  })
+
   it.each([
     ['airTemp', '3.2'], ['leafTemp', '3.2'], ['soilTemp', '3.2'], ['waterTemp', '3.2'],
     ['humidity', '3.2'], ['soilMoisture', '3.2'], ['ppfd', '3.2'],
