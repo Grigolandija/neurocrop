@@ -13,6 +13,7 @@ import {
   buildNightIntervals,
   nightMarkAreaData,
   aggregationLabel,
+  createTrendNumberFormatter,
   maximumMarker,
   renderTrendChart,
   withTrendGaps,
@@ -653,6 +654,7 @@ function MultiMetricChart({ items, range, timeBounds, dayNightSchedule, eventTim
     echarts.getInstanceByDom?.(ref.current)?.dispose()
     const chart = echarts.init(ref.current)
     const stacked = visibleItems.length > 2
+    const formatValues = visibleItems.map(({ metric }) => createTrendNumberFormatter(metric))
     const nightAreas = dayNightSchedule
       ? nightMarkAreaData(buildNightIntervals(
           timeBounds[0],
@@ -680,7 +682,10 @@ function MultiMetricChart({ items, range, timeBounds, dayNightSchedule, eventTim
         nameRotate: !stacked && index === 1 ? -90 : 90,
         axisLine: { show: true, lineStyle: { color: item.color, width: 1.2 } },
         axisTick: { show: true, lineStyle: { color: item.color } },
-        axisLabel: { color: item.color, fontSize: 11, fontWeight: 500, margin: 12, formatter: (value: number) => format(value, item.metric) },
+        axisLabel: { color: item.color, fontSize: 11, fontWeight: 500, margin: 12, formatter: formatValues[index] },
+        ...(item.metric.key === 'humidity' && {
+          axisPointer: { label: { formatter: ({ value }: { value: number }) => formatValues[index](value) } },
+        }),
         nameTextStyle: { color: item.color, fontSize: 11, fontWeight: 600 },
         splitLine: { show: index === 0 || stacked, lineStyle: { color: 'rgba(216, 219, 215, .72)', width: 1 } },
       }
@@ -725,9 +730,9 @@ function MultiMetricChart({ items, range, timeBounds, dayNightSchedule, eventTim
           if (!Number.isFinite(time)) return ''
           const stamp = new Date(time).toLocaleString(language === 'lt' ? 'lt-LT' : 'en-GB', { dateStyle: 'short', timeStyle: 'short' })
           const escape = (value: string) => value.replaceAll('&','&amp;').replaceAll('<','&lt;').replaceAll('>','&gt;')
-          return [stamp, ...visibleItems.map(({metric, points}) => {
+          return [stamp, ...visibleItems.map(({metric, points}, index) => {
             const value = points.find(point => Date.parse(point.observedAt) === time)?.value
-            return `${escape(tx(metric.label))}: ${Number.isFinite(value) ? `${format(value!, metric)} ${escape(metric.unit)}` : '—'}`
+            return `${escape(tx(metric.label))}: ${Number.isFinite(value) ? `${formatValues[index](value!)} ${escape(metric.unit)}` : '—'}`
           })].join('<br>')
         },
         confine: true,
@@ -764,7 +769,7 @@ function MultiMetricChart({ items, range, timeBounds, dayNightSchedule, eventTim
           animation: false,
           lineStyle: { width: 2, cap: 'round', join: 'round' },
           emphasis: { focus: 'series' },
-          tooltip: { valueFormatter: (value: unknown) => `${format(Number(value), item.metric)} ${item.metric.unit}` },
+          tooltip: { valueFormatter: (value: unknown) => `${formatValues[index](Number(value))} ${item.metric.unit}` },
           data: withTrendGaps(item.points.map((point): [number, number | null] => [
             Math.max(Date.parse(point.observedAt), timeBounds[0]), Number.isFinite(point.value) ? point.value : null,
           ]), rangeConfig[range].stepMinutes),

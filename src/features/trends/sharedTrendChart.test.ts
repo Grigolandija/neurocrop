@@ -21,6 +21,18 @@ const point = (hour: number, value: number) => ({
 })
 
 describe('shared trend chart', () => {
+  it('shows tenths of a percent on the humidity axis and in the hover tooltip', () => {
+    const samples = [point(10, 36.74), point(11, 37.04), point(12, 36.57)]
+    const option = buildTrendChartOption({
+      metric: { key: 'humidity', label: 'Relative humidity', unit: '%', decimals: 0 },
+      rangeKey: '24h', target: null, series: [{ name: 'Node', points: samples }],
+    })
+    expect(option?.yAxis.axisLabel.formatter(36)).toBe('36.0')
+    expect(option?.yAxis.axisPointer?.label.formatter({ value: 36.74 })).toBe('36.7')
+    expect(option?.tooltip.formatter({ value: [Date.parse(samples[1].observedAt), samples[1].value] })).toContain('37.0 %')
+    expect(option?.series[0].data[0][1]).toBe(36.74)
+  })
+
   it('breaks the line when a ten-minute bucket is missing', () => {
     expect(withTrendGaps([[0, 20], [600_000, 21], [1_800_000, 22]], 10))
       .toEqual([[0, 20], [600_000, 21], [1_200_000, null], [1_800_000, 22]])

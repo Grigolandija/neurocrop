@@ -92,11 +92,12 @@ function locale() {
   return getInterfaceLanguage() === 'lt' ? 'lt-LT' : 'en-GB'
 }
 
-function format(value: number, metric: TrendMetric) {
-  return `${new Intl.NumberFormat(locale(), {
-    minimumFractionDigits: metric.decimals,
-    maximumFractionDigits: metric.decimals,
-  }).format(value)} ${metric.unit}`.trim()
+export function createTrendNumberFormatter(metric: TrendMetric) {
+  const decimals = metric.key === 'humidity' ? 1 : metric.decimals
+  return new Intl.NumberFormat(locale(), {
+    minimumFractionDigits: decimals,
+    maximumFractionDigits: decimals,
+  }).format
 }
 
 function colorWithAlpha(color: string, alpha: number) {
@@ -257,7 +258,7 @@ export function withTrendGaps<T extends [number, ...(number | null)[]]>(points: 
 export function maximumMarker(peak: MeasuredPoint | undefined, metric: TrendMetric, color: string, rightHalf: boolean) {
   if (!peak) return undefined
   const title = getInterfaceLanguage() === 'lt' ? 'Didžiausias matavimas' : 'Highest reading'
-  const value = format(peak.value, metric)
+  const value = `${createTrendNumberFormatter(metric)(peak.value)} ${metric.unit}`.trim()
   const label = `${title}\n${value}`
   return {
     symbol: 'diamond', symbolSize: 12, itemStyle: { color },
@@ -304,7 +305,8 @@ export function buildTrendChartOption(input: TrendChartInput) {
     hour: '2-digit',
     minute: '2-digit',
   })
-  const valueLabel = (value: number) => format(value, metric)
+  const formatNumber = createTrendNumberFormatter(metric)
+  const valueLabel = (value: number) => `${formatNumber(value)} ${metric.unit}`.trim()
   const targetBelow = Boolean(target && target[1] < axisMinimum)
   const targetAbove = Boolean(target && target[0] > axisMaximum)
   const offscreenTargetLabel = target && (targetBelow || targetAbove)
@@ -398,11 +400,11 @@ export function buildTrendChartOption(input: TrendChartInput) {
         fontSize: 12,
         fontWeight: 500,
         margin: 12,
-        formatter: (value: number) => new Intl.NumberFormat(locale(), {
-          minimumFractionDigits: metric.decimals,
-          maximumFractionDigits: metric.decimals,
-        }).format(value),
+        formatter: formatNumber,
       },
+      ...(metric.key === 'humidity' && {
+        axisPointer: { label: { formatter: ({ value }: { value: number }) => formatNumber(value) } },
+      }),
       nameTextStyle: { color: colors[0], fontSize: 12, fontWeight: 600 },
       splitLine: { lineStyle: { color: 'rgba(216, 219, 215, .72)', width: 1 } },
     },
