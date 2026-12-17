@@ -4,6 +4,9 @@ import { numericTrendValue, type MeasuredPoint } from './trendData'
 
 export type TrendRangeKey = '24h' | '7d' | '14d' | '30d'
 
+// Time-monotone curves round the joints without overshooting between readings.
+export const trendLineShape = { smooth: 0.22, smoothMonotone: 'x', connectNulls: false } as const
+
 export type TrendPoint = {
   observedAt: string
   rawMaximum?: MeasuredPoint
@@ -455,8 +458,7 @@ export function buildTrendChartOption(input: TrendChartInput) {
         showSymbol: isolated.size > 0,
         symbol: 'circle',
         symbolSize: (_value: unknown, parameters: { dataIndex: number }) => isolated.has(parameters.dataIndex) ? 7 : 0,
-        smooth: false,
-        connectNulls: false,
+        ...trendLineShape,
         animation: false,
         lineStyle: { width: 2, cap: 'round', join: 'round' },
         emphasis: { focus: prepared.length > 1 ? 'series' : 'none' },

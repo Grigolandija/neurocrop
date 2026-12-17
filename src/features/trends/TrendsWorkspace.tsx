@@ -16,8 +16,10 @@ import {
   aggregationLabel,
   createTrendNumberFormatter,
   getTrendAxisScale,
+  getTrendAxisDomain,
   maximumMarker,
   renderTrendChart,
+  trendLineShape,
   withTrendGaps,
   isolatedTrendPointIndexes,
   type TrendDayNightSchedule,
@@ -488,6 +490,7 @@ type MetricChartInput = {
   points: Point[]
   color: string
   target: [number, number] | null
+  reference?: ChartInput
 }
 
 class TrendChartErrorBoundary extends Component<{ children: ReactNode }, { failed: boolean }> {
@@ -509,13 +512,14 @@ class TrendChartErrorBoundary extends Component<{ children: ReactNode }, { faile
   }
 }
 
-function ModeTransitionMarkers({ records, nodes, from, to, lithuanian, locale }: {
+function ModeTransitionMarkers({ records, nodes, from, to, lithuanian, locale, horizontalInset }: {
   records: ReportingModeRecord[]
   nodes: NodeOption[]
   from: number
   to: number
   lithuanian: boolean
   locale: string
+  horizontalInset?: { left: number; right: number }
 }) {
   if (!Number.isFinite(from) || !Number.isFinite(to) || to <= from) return null
   const nodeIndex = new Map(nodes.map((node, index) => [node.devEui, index]))
@@ -525,7 +529,7 @@ function ModeTransitionMarkers({ records, nodes, from, to, lithuanian, locale }:
     return [{ record, timestamp, index: nodeIndex.get(record.devEui) || 0 }]
   })
   if (!markers.length) return null
-  return <div className="nc-reporting-mode-markers" aria-hidden="true">
+  return <div className="nc-reporting-mode-markers" style={horizontalInset} aria-hidden="true">
     {markers.map(({ record, timestamp, index }, markerIndex) => {
       const node = nodes[index]
       const previous = reportingModeLabel(record.from, lithuanian)
@@ -637,10 +641,21 @@ function TrendChart({ series, metric, target, range, timeBounds, dayNightSchedul
   </div>
 }
 
-function MultiMetricChart({ items, range, timeBounds, dayNightSchedule, eventTime }: { items: MetricChartInput[]; range: RangeKey; timeBounds: readonly [number, number]; dayNightSchedule?: TrendDayNightSchedule; eventTime?: string }) {
+function MultiMetricChart({ items, range, timeBounds, dayNightSchedule, eventTime, overlay = false, modeRecords = [], modeNodes = [] }: {
+  items: MetricChartInput[]
+  range: RangeKey
+  timeBounds: readonly [number, number]
+  dayNightSchedule?: TrendDayNightSchedule
+  eventTime?: string
+  overlay?: boolean
+  modeRecords?: ReportingModeRecord[]
+  modeNodes?: NodeOption[]
+}) {
   const ref = useRef<HTMLDivElement>(null)
   const [renderFailed, setRenderFailed] = useState(false)
   const { language } = useInterfaceLanguage()
+  const visibleItems = useMemo(() => items.filter(item => item.points.some(point => Number.isFinite(point.value)) || item.reference), [items])
+  const overlayRight = visibleItems.length > 2 ? 174 : visibleItems.length > 1 ? 88 : 36
   useEffect(() => {
     try {
       installEChartsEngine()
@@ -648,13 +663,12 @@ function MultiMetricChart({ items, range, timeBounds, dayNightSchedule, eventTim
       init?: (element: HTMLElement) => { setOption: (option: JsonRecord) => void; resize: () => void; dispose: () => void }
       getInstanceByDom?: (element: HTMLElement) => { dispose: () => void } | undefined
     } | undefined
-    const visibleItems = items.filter((item) => item.points.some(point => Number.isFinite(point.value)))
     if (!ref.current || !visibleItems.length) return
     if (visibleItems.length === 1) {
       const item = visibleItems[0]
       const singleChart = renderTrendChart(ref.current, {
         metric: item.metric,
-        series: [{ name: item.metric.label, color: item.color, points: item.points }],
+        series: [{ name: item.metric.label, color: item.color, points: item.points }, ...(item.reference ? [item.reference] : [])],
         target: item.target,
         rangeKey: range,
         timeBounds,
@@ -673,8 +687,16 @@ function MultiMetricChart({ items, range, timeBounds, dayNightSchedule, eventTim
     if (!echarts?.init) return
     echarts.getInstanceByDom?.(ref.current)?.dispose()
     const chart = echarts.init(ref.current)
-    const stacked = visibleItems.length > 2
+    const stacked = !overlay && visibleItems.length > 2
     const formatValues = visibleItems.map(({ metric }) => createTrendNumberFormatter(metric))
+    const traces = visibleItems.flatMap((item, index) => {
+      const name = tx(item.metric.label)
+      const sensor = { item, index, name, points: item.points, isReference: false }
+      const reference = item.reference
+      return reference
+        ? [sensor, { item, index, name: `${name} · ${reference.name}`, points: reference.points, isReference: true }]
+        : [sensor]
+    }).filter(trace => trace.points.some(point => Number.isFinite(point.value)))
     const nightAreas = dayNightSchedule
       ? nightMarkAreaData(buildNightIntervals(
           timeBounds[0],
@@ -682,22 +704,25 @@ function MultiMetricChart({ items, range, timeBounds, dayNightSchedule, eventTim
           dayNightSchedule,
         ))
       : []
-    const axisStyle = (item: MetricChartInput, index: number) => {
-      const values = item.points.flatMap(point => point.rawMaximum ? [point.value, point.rawMaximum.value] : [point.value])
+    const axes = visibleItems.map((item, index) => {
+      const values = [...item.points, ...(item.reference?.points ?? [])].flatMap(point => point.rawMaximum ? [point.value, point.rawMaximum.value] : [point.value])
       const domain = item.target ? [...values, ...item.target] : values
       const [minimum, maximum] = finiteExtent(domain) || [0, 0]
       const padding = Math.max((maximum - minimum) * .12, 10 ** -item.metric.decimals * 4)
       const axisMinimum = item.metric.key === 'batteryLevel' ? 0 : minimum - padding
       const axisMaximum = item.metric.key === 'batteryLevel' ? 100 : maximum + padding
+      const domainBounds = overlay ? getTrendAxisDomain(values, item.metric, item.target) : [axisMinimum, axisMaximum] as const
+      const onRight = !stacked && index > 0
       return {
         type: 'value',
         gridIndex: stacked ? index : 0,
-        position: !stacked && index === 1 ? 'right' : 'left',
-        ...getTrendAxisScale([axisMinimum, axisMaximum], item.metric, stacked ? 3 : 4),
+        position: onRight ? 'right' : 'left',
+        offset: onRight ? (index - 1) * 78 : 0,
+        ...getTrendAxisScale(domainBounds, item.metric, stacked ? 3 : 4),
         name: `${tx(item.metric.short)} (${item.metric.unit}) · ${aggregationLabel(rangeConfig[range].stepMinutes, item.metric.key)}`,
         nameLocation: 'middle',
-        nameGap: 56,
-        nameRotate: !stacked && index === 1 ? -90 : 90,
+        nameGap: overlay ? 45 : 56,
+        nameRotate: onRight ? -90 : 90,
         axisLine: { show: true, lineStyle: { color: item.color, width: 1.2 } },
         axisTick: { show: true, lineStyle: { color: item.color } },
         axisLabel: { color: item.color, fontSize: 11, fontWeight: 500, margin: 12, formatter: formatValues[index] },
@@ -705,7 +730,7 @@ function MultiMetricChart({ items, range, timeBounds, dayNightSchedule, eventTim
         nameTextStyle: { color: item.color, fontSize: 11, fontWeight: 600 },
         splitLine: { show: index === 0 || stacked, lineStyle: { color: 'rgba(216, 219, 215, .72)', width: 1 } },
       }
-    }
+    })
     const timeAxis = (index: number) => ({
       type: 'time',
       gridIndex: stacked ? index : 0,
@@ -723,11 +748,11 @@ function MultiMetricChart({ items, range, timeBounds, dayNightSchedule, eventTim
     })
     chart.setOption({
       animation: false,
-      color: visibleItems.map((item) => item.color),
+      color: traces.map(({ item }) => item.color),
       textStyle: { fontFamily: 'Inter, sans-serif', color: '#202522' },
       grid: stacked
         ? visibleItems.map((_, index) => ({ left: 88, right: 36, top: `${10 + index * 29}%`, height: '21%' }))
-        : { left: 88, right: 88, top: 58, bottom: 52 },
+        : { left: 88, right: overlayRight, top: 58, bottom: 52 },
       legend: {
         top: 10,
         left: 88,
@@ -746,9 +771,9 @@ function MultiMetricChart({ items, range, timeBounds, dayNightSchedule, eventTim
           if (!Number.isFinite(time)) return ''
           const stamp = new Date(time).toLocaleString(language === 'lt' ? 'lt-LT' : 'en-GB', { dateStyle: 'short', timeStyle: 'short' })
           const escape = (value: string) => value.replaceAll('&','&amp;').replaceAll('<','&lt;').replaceAll('>','&gt;')
-          return [stamp, ...visibleItems.map(({metric, points}, index) => {
-            const value = points.find(point => Date.parse(point.observedAt) === time)?.value
-            return `${escape(tx(metric.label))}: ${Number.isFinite(value) ? `${formatValues[index](value!)} ${escape(metric.unit)}` : '—'}`
+          return [stamp, ...traces.map(({ item: { metric }, name, points, index }) => {
+            const value = points.find(point => Math.max(Date.parse(point.observedAt), timeBounds[0]) === time)?.value
+            return `${escape(name)}: ${Number.isFinite(value) ? `${formatValues[index](value!)} ${escape(metric.unit)}` : '—'}`
           })].join('<br>')
         },
         confine: true,
@@ -761,41 +786,41 @@ function MultiMetricChart({ items, range, timeBounds, dayNightSchedule, eventTim
       },
       axisPointer: stacked ? { link: [{ xAxisIndex: 'all' }] } : undefined,
       xAxis: stacked ? visibleItems.map((_, index) => timeAxis(index)) : timeAxis(0),
-      yAxis: visibleItems.map(axisStyle),
-      series: visibleItems.map((item, index) => {
-        const peak = item.points.find(point => point.rawMaximum)?.rawMaximum
+      yAxis: axes,
+      series: traces.map(({ item, index, name, points, isReference }, traceIndex) => {
+        const peak = points.find(point => point.rawMaximum)?.rawMaximum
         const rightHalf = Boolean(peak && Date.parse(peak.observedAt) >= (timeBounds[0] + timeBounds[1]) / 2)
+        const targetLimits = item.target?.filter(value => !overlay || (value >= axes[index].min && value <= axes[index].max)) ?? []
         const areas = [
-          ...(stacked || index === 0 ? nightAreas : []),
-          ...(item.target
+          ...(stacked || traceIndex === 0 ? nightAreas : []),
+          ...(!overlay && item.target
             ? [[
                 { yAxis: item.target[0], itemStyle: { color: `${item.color}14` }, label: { show: false } },
                 { yAxis: item.target[1] },
               ]]
             : []),
         ]
-        const data = withTrendGaps(item.points.map((point): [number, number | null] => [
+        const data = withTrendGaps(points.map((point): [number, number | null] => [
           Math.max(Date.parse(point.observedAt), timeBounds[0]), Number.isFinite(point.value) ? point.value : null,
         ]), rangeConfig[range].stepMinutes, item.metric.key)
         const isolated = isolatedTrendPointIndexes(data)
-        const showAllSamples = item.points.filter(point => Number.isFinite(point.value)).length <= 12
+        const showAllSamples = points.filter(point => Number.isFinite(point.value)).length <= 12
         return {
-          name: item.metric.label,
+          name,
           type: 'line',
           xAxisIndex: stacked ? index : 0,
           yAxisIndex: index,
           showSymbol: showAllSamples || isolated.size > 0,
           symbolSize: (_value: unknown, { dataIndex }: { dataIndex: number }) => showAllSamples || isolated.has(dataIndex) ? 7 : 0,
-          smooth: false,
-          connectNulls: false,
+          ...trendLineShape,
           animation: false,
-          lineStyle: { width: 2, cap: 'round', join: 'round' },
+          lineStyle: { width: 2, cap: 'round', join: 'round', type: isReference ? 'dashed' : 'solid' },
           emphasis: { focus: 'series' },
           tooltip: { valueFormatter: (value: unknown) => `${formatValues[index](Number(value))} ${item.metric.unit}` },
           data,
-          markPoint: maximumMarker(peak, item.metric, item.color, rightHalf),
-          markArea: areas.length ? { silent: true, data: areas } : undefined,
-          markLine: item.target || (eventTime && (stacked || index === 0)) ? {
+          markPoint: isReference ? undefined : maximumMarker(peak, item.metric, item.color, rightHalf),
+          markArea: !isReference && areas.length ? { silent: true, data: areas } : undefined,
+          markLine: !isReference && (targetLimits.length || (eventTime && (stacked || traceIndex === 0))) ? {
             silent: true,
             symbol: ['none', 'none'],
             lineStyle: { color: item.color, width: 1, type: 'dashed', opacity: .65 },
@@ -807,8 +832,8 @@ function MultiMetricChart({ items, range, timeBounds, dayNightSchedule, eventTim
               formatter: (parameters: JsonRecord) => `${format(Number(parameters.value), item.metric)} ${item.metric.unit}`,
             },
             data: [
-              ...(item.target ? [{ yAxis: item.target[0] }, { yAxis: item.target[1] }] : []),
-              ...(eventTime && (stacked || index === 0) ? [{ xAxis: Date.parse(eventTime), lineStyle: {color:'#a34c1a',width:2}, label:{show:index === 0, formatter:tx('Sensor event')} }] : []),
+              ...targetLimits.map(yAxis => ({ yAxis })),
+              ...(eventTime && (stacked || traceIndex === 0) ? [{ xAxis: Date.parse(eventTime), lineStyle: {color:'#a34c1a',width:2}, label:{show:index === 0, formatter:tx('Sensor event')} }] : []),
             ],
           } : undefined,
         }
@@ -824,9 +849,12 @@ function MultiMetricChart({ items, range, timeBounds, dayNightSchedule, eventTim
       console.error('[trends-chart] multi-metric chart failed', error)
       queueMicrotask(() => setRenderFailed(true))
     }
-  }, [dayNightSchedule, eventTime, items, language, range, timeBounds])
+  }, [dayNightSchedule, eventTime, language, overlay, overlayRight, range, timeBounds, visibleItems])
   if (renderFailed) return <div className="nc-trends-empty" data-state="error" role="alert"><i className="fa-solid fa-triangle-exclamation" /><strong>{tx("Chart could not be rendered")}</strong><span>{tx("Change the parameter selection or refresh to try again.")}</span></div>
-  return <div className="nc-trends-chart nc-trends-multi-chart" ref={ref} role="img" aria-label={`${items.map((item) => item.metric.label).join(', ')}, ${range} trend`} />
+  return <div className="nc-trends-chart-shell">
+    <div className="nc-trends-chart nc-trends-multi-chart" ref={ref} role="img" aria-label={`${visibleItems.map((item) => item.metric.label).join(', ')}, ${range} trend`} />
+    {modeNodes.length > 0 && <ModeTransitionMarkers records={modeRecords} nodes={modeNodes} from={timeBounds[0]} to={timeBounds[1]} lithuanian={language === 'lt'} locale={language === 'lt' ? 'lt-LT' : 'en-GB'} horizontalInset={{ left: 88, right: overlayRight }} />}
+  </div>
 }
 
 export default function TrendsWorkspace() {
@@ -1506,6 +1534,20 @@ function TrendWorkspaceView({ focusedId }: { focusedId: string }) {
     return { metric, series, target: profileRange(profiles, selectedSection?.profileId || '', key),
       hasData: series.some(item => item.points.some(point => Number.isFinite(point.value))) }
   })
+  const singleNodeView = scope === 'nodes' && selectedNodeIds.length === 1
+  const singleNodeCharts = useMemo(() => singleNodeView ? activeMetricKeys.map((key, index) => {
+    const sectionPoints = metricHistories[key] || []
+    const color = chartColors[index + 1]
+    return {
+      metric: metrics.find(item => item.key === key) || metrics[0],
+      points: nodeSeries[key]?.[0]?.points || [],
+      color,
+      target: profileRange(profiles, selectedSection?.profileId || '', key),
+      reference: !focusedId && showSectionAggregate && sectionPoints.some(point => Number.isFinite(point.value))
+        ? { name: tx(sectionAggregationLabel(metricAggregations[key])), color, points: sectionPoints }
+        : undefined,
+    }
+  }) : [], [activeMetricKeys, focusedId, metricAggregations, metricHistories, nodeSeries, profiles, selectedSection?.profileId, showSectionAggregate, singleNodeView])
   const chartSeries = compare && comparison.length > 1 ? comparison : [sectionSeries]
   const chartHasData = nodeCharts.some(chart => chart.hasData)
   const chartStatus: LoadState = scope === 'nodes'
@@ -1897,7 +1939,9 @@ function TrendWorkspaceView({ focusedId }: { focusedId: string }) {
         </div> : null}
         {selectedSection && chartStatus === 'ready'
           ? scope === 'nodes'
-            ? nodeCharts.map(({ metric, series, target, hasData }) => (
+            ? singleNodeCharts.length > 1
+              ? <TrendChartErrorBoundary key={`${focusedId}-${metricSelectionKey}-${range}-${refreshToken}-overlay`}><MultiMetricChart items={singleNodeCharts} range={range} timeBounds={historyWindow.timeBounds} dayNightSchedule={chartDayNightSchedule} eventTime={eventTime} overlay modeRecords={reportingModes} modeNodes={selectedModeNodes} /></TrendChartErrorBoundary>
+              : nodeCharts.map(({ metric, series, target, hasData }) => (
               <section key={metric.key} className={nodeCharts.length > 1 ? 'nc-trends-node-chart-compact' : undefined} aria-label={tx(metric.label)}>
                 {nodeCharts.length > 1 && <h3 className="nc-trends-node-chart-heading">{tx(metric.label)}</h3>}
                 {hasData

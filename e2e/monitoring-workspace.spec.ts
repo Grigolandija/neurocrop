@@ -104,7 +104,7 @@ test('sensor metrics use node history when the section only lists battery', asyn
   await metricControls.getByRole('button', { name: 'Humidity' }).click()
   expect(new URL((await historyRequest).url()).searchParams.get('sectionId')).toBe('hot')
   await page.getByRole('button', { name: '24h', exact: true }).click()
-  const chart = page.getByRole('img', { name: 'Relative humidity, 24h trend' })
+  const chart = page.getByRole('img', { name: /Relative humidity.*24h trend/ })
   await expect.poll(() => chart.evaluate((element) => {
     const engine = (window as unknown as { echarts?: {
       getInstanceByDom: (element: Element) => { getOption: () => { xAxis: Array<{ min: number; max: number }> } } | undefined
@@ -113,8 +113,16 @@ test('sensor metrics use node history when the section only lists battery', asyn
     return axis ? axis.max - axis.min : null
   })).toBe(24 * 60 * 60 * 1000)
   await page.getByRole('button', { name: 'Climate', exact: true }).click()
-  await expect(page.getByRole('img', { name: 'Air temperature, 24h trend' })).toBeVisible()
-  await expect(page.getByRole('img', { name: 'Relative humidity, 24h trend' })).toBeVisible()
+  await metricControls.getByRole('button', { name: 'CO₂', exact: true }).click()
+  const combined = page.getByRole('img', { name: /Air temperature, Relative humidity, CO₂, 24h trend/ })
+  await expect(combined).toBeVisible()
+  await expect.poll(() => combined.evaluate(element => {
+    const engine = (window as unknown as { echarts?: {
+      getInstanceByDom: (element: Element) => { getOption: () => { xAxis: unknown[]; yAxis: unknown[]; series: Array<{ xAxisIndex: number }> } } | undefined
+    } }).echarts
+    const option = engine?.getInstanceByDom(element)?.getOption()
+    return option && { xAxes: option.xAxis.length, yAxes: option.yAxis.length, seriesAxes: option.series.map(series => series.xAxisIndex) }
+  })).toEqual({ xAxes: 1, yAxes: 3, seriesAxes: [0, 0, 0] })
 })
 
 test('Readings keeps incubator CO₂ on its node row when there is no section average', async ({ page }) => {

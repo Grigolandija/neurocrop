@@ -196,23 +196,23 @@ describe('shared trend chart', () => {
           point(11, 21),
         ],
       }],
-    }) as unknown as { series: Array<{ data: Array<[number, number, number]>; smooth: boolean }> }
+    }) as unknown as { series: Array<{ data: Array<[number, number, number]>; smooth: number; smoothMonotone: 'x'; connectNulls: boolean }> }
 
     expect(option.series[0].data.map((entry) => entry[2])).toEqual([20, null, 21])
   })
 
-  it('plots the measured value instead of a different smoothed value', () => {
+  it('rounds the line without changing the measured values', () => {
     const option = buildTrendChartOption({
       metric: temperature,
       rangeKey: '24h',
       stepMinutes: 60,
       target: [18, 22],
       series: [{ name: 'Section', points: [point(10, 16.1), point(11, 15.6), point(12, 15.2)] }],
-    }) as unknown as { series: Array<{ data: Array<[number, number, number]>; smooth: boolean }> }
+    }) as unknown as { series: Array<{ data: Array<[number, number, number]>; smooth: number; smoothMonotone: 'x'; connectNulls: boolean }> }
 
     expect(option.series[0].data.map((entry) => entry[1])).toEqual([16.1, 15.6, 15.2])
     expect(option.series[0].data.map((entry) => entry[2])).toEqual([16.1, 15.6, 15.2])
-    expect(option.series[0].smooth).toBe(false)
+    expect(option.series[0]).toMatchObject({ smooth: 0.22, smoothMonotone: 'x', connectNulls: false })
   })
 
   it('builds separate grey night intervals around the configured daytime', () => {
