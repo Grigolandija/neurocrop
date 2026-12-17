@@ -92,8 +92,12 @@ function locale() {
   return getInterfaceLanguage() === 'lt' ? 'lt-LT' : 'en-GB'
 }
 
+function trendChartDecimals(metric: TrendMetric) {
+  return metric.key === 'humidity' || metric.key === 'soilMoisture' ? 1 : metric.decimals
+}
+
 export function createTrendNumberFormatter(metric: TrendMetric) {
-  const decimals = metric.key === 'humidity' ? 1 : metric.decimals
+  const decimals = trendChartDecimals(metric)
   return new Intl.NumberFormat(locale(), {
     minimumFractionDigits: decimals,
     maximumFractionDigits: decimals,
@@ -215,7 +219,7 @@ export function getTrendAxisDomain(values: number[], metric: TrendMetric, target
   if (!extent) return target || [0, 1]
 
   const [dataMinimum, dataMaximum] = extent
-  const precisionStep = 10 ** -Math.max(0, metric.decimals)
+  const precisionStep = 10 ** -trendChartDecimals(metric)
   const minimumSpan = Math.max(precisionStep * 4, Math.max(Math.abs(dataMinimum), Math.abs(dataMaximum), 1) * .02)
   const dataSpan = Math.max(dataMaximum - dataMinimum, minimumSpan)
   const padding = dataSpan * .18
@@ -234,6 +238,18 @@ export function getTrendAxisDomain(values: number[], metric: TrendMetric, target
     })
   }
   return [minimum, maximum] as const
+}
+
+export function getTrendAxisScale([minimum, maximum]: readonly [number, number], metric: TrendMetric, splitCount: number) {
+  // Choose ticks in display units so two positions never show the same number.
+  const scale = 10 ** trendChartDecimals(metric)
+  const desiredStep = Math.max(1, (maximum - minimum) * scale / splitCount)
+  const magnitude = 10 ** Math.floor(Math.log10(desiredStep))
+  const multiplier = [1, 2, 2.5, 5, 10].find(candidate => candidate * magnitude >= desiredStep) ?? 10
+  const step = Math.ceil(multiplier * magnitude)
+  const firstTick = Math.floor(minimum * scale / step)
+  const lastTick = Math.max(firstTick + 1, Math.ceil(maximum * scale / step))
+  return { min: firstTick * step / scale, max: lastTick * step / scale, interval: step / scale }
 }
 
 export function aggregationLabel(minutes: number, metricKey: string) {
@@ -294,9 +310,9 @@ export function buildTrendChartOption(input: TrendChartInput) {
         input.dayNightSchedule,
       ))
     : []
-  const [axisMinimum, axisMaximum] = getTrendAxisDomain(allValues, metric, target)
+  const axisScale = getTrendAxisScale(getTrendAxisDomain(allValues, metric, target), metric, 4)
   const targetVisible = target
-    ? [Math.max(target[0], axisMinimum), Math.min(target[1], axisMaximum)] as const
+    ? [Math.max(target[0], axisScale.min), Math.min(target[1], axisScale.max)] as const
     : null
   const hasVisibleTargetBand = Boolean(targetVisible && targetVisible[0] < targetVisible[1])
   const dateFormatter = new Intl.DateTimeFormat(locale(), {
@@ -307,8 +323,8 @@ export function buildTrendChartOption(input: TrendChartInput) {
   })
   const formatNumber = createTrendNumberFormatter(metric)
   const valueLabel = (value: number) => `${formatNumber(value)} ${metric.unit}`.trim()
-  const targetBelow = Boolean(target && target[1] < axisMinimum)
-  const targetAbove = Boolean(target && target[0] > axisMaximum)
+  const targetBelow = Boolean(target && target[1] < axisScale.min)
+  const targetAbove = Boolean(target && target[0] > axisScale.max)
   const offscreenTargetLabel = target && (targetBelow || targetAbove)
     ? `${translate('Target')} ${valueLabel(target[0])}–${valueLabel(target[1])} ${targetBelow ? '↓' : '↑'}`
     : ''
@@ -387,9 +403,7 @@ export function buildTrendChartOption(input: TrendChartInput) {
     },
     yAxis: {
       type: 'value',
-      min: axisMinimum,
-      max: axisMaximum,
-      splitNumber: 4,
+      ...axisScale,
       name: `${translate(metric.short || metric.label)} (${metric.unit})`,
       nameLocation: 'middle',
       nameGap: 56,
@@ -402,9 +416,7 @@ export function buildTrendChartOption(input: TrendChartInput) {
         margin: 12,
         formatter: formatNumber,
       },
-      ...(metric.key === 'humidity' && {
-        axisPointer: { label: { formatter: ({ value }: { value: number }) => formatNumber(value) } },
-      }),
+      axisPointer: { label: { formatter: ({ value }: { value: number }) => formatNumber(value) } },
       nameTextStyle: { color: colors[0], fontSize: 12, fontWeight: 600 },
       splitLine: { lineStyle: { color: 'rgba(216, 219, 215, .72)', width: 1 } },
     },
@@ -471,15 +483,15 @@ export function buildTrendChartOption(input: TrendChartInput) {
           },
           data: [
             input.eventTime ? { xAxis: Date.parse(input.eventTime), lineStyle: {color:'#a34c1a', width:2}, label: {formatter:getInterfaceLanguage() === 'lt' ? 'Jutiklio įvykis' : 'Sensor event', position:'insideEndTop'} } : null,
-            target && target[0] >= axisMinimum && target[0] <= axisMaximum
+            target && target[0] >= axisScale.min && target[0] <= axisScale.max
               ? { yAxis: target[0], label: { formatter: `${translate('Selected target min')} ${valueLabel(target[0])}` } }
               : null,
-            target && target[1] >= axisMinimum && target[1] <= axisMaximum
+            target && target[1] >= axisScale.min && target[1] <= axisScale.max
               ? { yAxis: target[1], label: { formatter: `${translate('Selected target max')} ${valueLabel(target[1])}` } }
               : null,
             offscreenTargetLabel
               ? {
-                  yAxis: targetBelow ? axisMinimum : axisMaximum,
+                  yAxis: targetBelow ? axisScale.min : axisScale.max,
                   lineStyle: { type: 'dotted', opacity: .48 },
                   label: {
                     formatter: offscreenTargetLabel,

@@ -1,4 +1,5 @@
 import { describe, expect, it } from 'vitest'
+import { metricDefinitions } from '../../domain/metricRegistry'
 import {
   buildNightIntervals,
   buildTrendChartOption,
@@ -21,6 +22,28 @@ const point = (hour: number, value: number) => ({
 })
 
 describe('shared trend chart', () => {
+  it.each([
+    ['airTemp', '3.2'], ['leafTemp', '3.2'], ['soilTemp', '3.2'], ['waterTemp', '3.2'],
+    ['humidity', '3.2'], ['soilMoisture', '3.2'], ['ppfd', '3.2'],
+    ['co2', '3'], ['lux', '3'], ['batteryLevel', '3'],
+    ['vpd', '3.23'], ['ec', '3.23'], ['soilEc', '3.23'], ['ph', '3.23'],
+  ])('uses the right display precision for %s and keeps axis labels distinct', (key, formatted) => {
+    const { label, unit, decimals } = metricDefinitions[key]
+    const observed = point(10, 3.234)
+    const option = buildTrendChartOption({
+      metric: { key, label, unit, decimals },
+      rangeKey: '24h', target: null, series: [{ name: 'Node', points: [observed, point(11, 3.239)] }],
+    })!
+    const axis = option.yAxis
+    expect(axis.axisLabel.formatter(observed.value)).toBe(formatted)
+    expect(axis.axisPointer.label.formatter({ value: observed.value })).toBe(formatted)
+    expect(option.tooltip.formatter({ value: [Date.parse(observed.observedAt), observed.value] })).toContain(`${formatted} ${unit}`)
+    const labels = Array.from({ length: Math.round((axis.max - axis.min) / axis.interval) + 1 },
+      (_, index) => axis.axisLabel.formatter(axis.min + index * axis.interval))
+    expect(new Set(labels).size).toBe(labels.length)
+    expect(option.series[0].data[0][1]).toBe(observed.value)
+  })
+
   it('shows tenths of a percent on the humidity axis and in the hover tooltip', () => {
     const samples = [point(10, 36.74), point(11, 37.04), point(12, 36.57)]
     const option = buildTrendChartOption({
