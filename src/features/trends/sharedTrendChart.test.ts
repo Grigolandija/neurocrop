@@ -50,7 +50,7 @@ describe('shared trend chart', () => {
     expect(option?.series[0].symbolSize(undefined, { dataIndex: 2 })).toBe(0)
   })
 
-  it('keeps the interval mean on the curve and positions MAX at the raw timestamp and value', () => {
+  it('keeps the interval mean on the curve and labels the highest reading at the raw timestamp and value', () => {
     const peak = { observedAt: '2026-12-07T06:43:51Z', value: 5.171 }
     const bucket = { observedAt: '2026-12-07T06:40:00Z', value: 4.5205 }
     const input = {
@@ -60,6 +60,12 @@ describe('shared trend chart', () => {
     const option = buildTrendChartOption({ ...input, series: [{ name: 'ROOT-R07', points: [{ ...bucket, rawMaximum: peak }] }] })
     expect(option?.series[0].data[0][1]).toBe(bucket.value)
     expect(option?.series[0].markPoint?.data[0].coord).toEqual([Date.parse(peak.observedAt), peak.value])
+    expect(option?.series[0].markPoint?.data[0].label.formatter).toBe('Highest reading\n5.17 mS/cm')
+    const withLowerInterval = buildTrendChartOption({
+      ...input,
+      series: [{ name: 'ROOT-R07', points: [{ ...bucket, rawMaximum: peak }, { observedAt: '2026-12-07T06:50:00Z', value: 3.2 }] }],
+    })
+    expect(withLowerInterval?.series[0].markPoint?.data[1].label.formatter).toBe('Lowest 10 min average\n3.20 mS/cm')
     expect(option?.yAxis.max).toBeGreaterThan(peak.value)
     expect(option?.xAxis.max).toBe(Date.parse(peak.observedAt))
     expect(buildTrendChartOption({ ...input, series: [{ name: 'ROOT-R07', points: [bucket] }] })?.series[0].markPoint).toBeUndefined()

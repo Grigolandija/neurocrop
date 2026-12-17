@@ -256,13 +256,15 @@ export function withTrendGaps<T extends [number, ...(number | null)[]]>(points: 
 
 export function maximumMarker(peak: MeasuredPoint | undefined, metric: TrendMetric, color: string, rightHalf: boolean) {
   if (!peak) return undefined
-  const label = `MAX ${format(peak.value, metric)}`
+  const title = getInterfaceLanguage() === 'lt' ? 'Didžiausias matavimas' : 'Highest reading'
+  const value = format(peak.value, metric)
+  const label = `${title}\n${value}`
   return {
     symbol: 'diamond', symbolSize: 12, itemStyle: { color },
     label: { position: 'top', align: rightHalf ? 'right' : 'left', formatter: label, color, fontWeight: 600 },
     data: [{ name: label, value: peak.value, coord: [Date.parse(peak.observedAt), peak.value],
       label: { formatter: label },
-      tooltip: { formatter: () => `${label} · ${new Date(peak.observedAt).toLocaleString(locale())}` },
+      tooltip: { formatter: () => `${title} · ${value} · ${new Date(peak.observedAt).toLocaleString(locale())}` },
     }],
   }
 }
@@ -274,6 +276,9 @@ export function buildTrendChartOption(input: TrendChartInput) {
   if (!prepared.length) return null
 
   const { metric, target, rangeKey } = input
+  const stepMinutes = input.stepMinutes ?? ({ '24h': 10, '7d': 60, '14d': 60, '30d': 240 })[rangeKey]
+  const intervalLabel = aggregationLabel(stepMinutes, metric.key)
+  const minimumTitle = getInterfaceLanguage() === 'lt' ? `Mažiausias ${intervalLabel}` : `Lowest ${intervalLabel}`
   // The line retains the bucket values. A measured maximum can sit above it.
   const displayed = prepared.map((series) => series.normalized.map((point) => point.value))
   const colors = prepared.map((series, index) => seriesColor(series, metric, index, prepared.length))
@@ -314,7 +319,7 @@ export function buildTrendChartOption(input: TrendChartInput) {
       enabled: true,
       label: { description: `${translate(metric.label)}, ${rangeKey} ${translate('trend')}` },
     },
-    grid: { left: 88, right: 36, top: prepared.length > 1 ? 58 : 34, bottom: 52 },
+    grid: { left: 88, right: 36, top: prepared.length > 1 ? 68 : 46, bottom: 58 },
     legend: {
       show: prepared.length > 1,
       top: 10,
@@ -363,7 +368,7 @@ export function buildTrendChartOption(input: TrendChartInput) {
       boundaryGap: false,
       min: input.timeBounds?.[0],
       max: timestampExtent && timestampExtent[1] > timestampExtent[0] ? timestampExtent[1] : undefined,
-      name: `${translate('Time')} (${rangeKey}) · ${aggregationLabel(input.stepMinutes ?? ({ '24h': 10, '7d': 60, '14d': 60, '30d': 240 })[rangeKey], metric.key)}`,
+      name: `${translate('Time')} (${rangeKey}) · ${intervalLabel}`,
       nameLocation: 'middle',
       nameGap: 34,
       axisLine: { show: true, lineStyle: { color: 'rgba(32, 37, 34, .30)', width: 1.2 } },
@@ -415,8 +420,8 @@ export function buildTrendChartOption(input: TrendChartInput) {
       const extent = finiteExtent(values)
       const minIndex = extent ? values.indexOf(extent[0]) : -1
       const minimum = prepared.length === 1 && extent && extent[0] !== extent[1] && minIndex >= 0
-        ? [{ name: translate('Minimum'), coord: [item.normalized[minIndex].timestamp, extent[0]], symbol: 'circle', symbolSize: 8,
-          label: { formatter: `MIN ${valueLabel(extent[0])}`, position: 'bottom',
+        ? [{ name: minimumTitle, coord: [item.normalized[minIndex].timestamp, extent[0]], symbol: 'circle', symbolSize: 8,
+          label: { formatter: `${minimumTitle}\n${valueLabel(extent[0])}`, position: 'bottom',
             align: timestampExtent && item.normalized[minIndex].timestamp > (timestampExtent[0] + timestampExtent[1]) / 2 ? 'right' : 'left' },
         }] : []
       const markers = [...(maximum?.data || []), ...minimum]
@@ -433,7 +438,7 @@ export function buildTrendChartOption(input: TrendChartInput) {
         emphasis: { focus: prepared.length > 1 ? 'series' : 'none' },
         data: withTrendGaps(item.normalized.map((point, pointIndex): [number, number | null, number | null] => [
           Math.max(point.timestamp, input.timeBounds?.[0] ?? point.timestamp), Number.isFinite(values[pointIndex]) ? values[pointIndex] : null, Number.isFinite(rawValues[pointIndex]) ? rawValues[pointIndex] : null,
-        ]), input.stepMinutes ?? ({'24h':10,'7d':60,'14d':60,'30d':240})[rangeKey]),
+        ]), stepMinutes),
         markArea: firstSeries && (nightAreas.length || hasVisibleTargetBand) ? {
           silent: true,
           data: [

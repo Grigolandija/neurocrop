@@ -132,7 +132,7 @@ export const additionalLtTranslations: Readonly<Record<string, string>> = Object
   'State': 'Būsena',
   'At least two Sections need measured points in this period.': 'Šiuo laikotarpiu bent dvi sekcijos turi turėti išmatuotų taškų.',
   'Choose different Nodes, parameter, or period.': 'Pasirinkite kitus mazgus, parametrą arba laikotarpį.',
-  'MAX marks the highest individual reading in the selected period.': 'MAX žymi didžiausią pavienį pasirinkto laikotarpio matavimą.',
+  'Line': 'Linija',
   'Substrate EC': 'Dirvos EC',
   'No measurements in the selected period.': 'Pasirinktu laikotarpiu matavimų nėra.',
   'No measurements for the selected Nodes and parameter': 'Pasirinkti mazgai neturi šio parametro matavimų',
