@@ -367,6 +367,7 @@ export default function ClerkLoginScreen({
           <div className="relative mt-12 flex items-center gap-3 text-sm font-semibold text-white/76"><span className="h-2.5 w-2.5 rounded-full bg-[#88c69f]" />{t('Workspace access')}</div>
         </aside>
         <section className="login-form-panel clerk-login-panel" aria-label={t(isSignUp ? 'Create your NeuroCrop account' : 'Sign in to NeuroCrop')}>
+          <a href={language === 'lt' ? '/product.html?lang=lt' : '/product.html?lang=en'} style={{display:'inline-block', marginBottom:18, fontWeight:600, fontSize:14, color:'#205943', textDecoration:'underline', textUnderlineOffset:4}}>{language === 'lt' ? 'Kaip veikia Neurocrop?' : 'How does Neurocrop work?'}</a>
           <div className="language-switch login-language-switch" role="group" aria-label={t('Language')}>
             <button type="button" data-language-option="lt" data-active={language === 'lt'} aria-pressed={language === 'lt'} onClick={() => setLanguage('lt')}>LT</button>
             <button type="button" data-language-option="en" data-active={language === 'en'} aria-pressed={language === 'en'} onClick={() => setLanguage('en')}>EN</button>
