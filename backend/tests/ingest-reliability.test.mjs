@@ -69,6 +69,53 @@ test('duplicate enqueue is idempotent and concurrent drains do not double consum
   assert.equal(inbox.bytes, 0);
 });
 
+test('independent devices drain in parallel and packets from one device stay in order', async (t) => {
+  const inbox = new IngestInbox(directory(t), { drainConcurrency: 2 });
+  for (const [id, devEui] of [[1, ' ABC '], [2, 'abc'], [3, 'def'], [4, 'fed']]) {
+    inbox.put(JSON.stringify({ id, deviceInfo: { devEui } }));
+  }
+  const first = Promise.withResolvers();
+  const third = Promise.withResolvers();
+  const started = [];
+  const flushing = inbox.flush(async ({ id }) => {
+    started.push(id);
+    if (id === 1) await first.promise;
+    if (id === 3) await third.promise;
+  });
+  assert.deepEqual(started, [1, 3]);
+  third.resolve();
+  await new Promise(resolve => setImmediate(resolve));
+  assert.deepEqual(started, [1, 3, 4]);
+  first.resolve();
+  await flushing;
+  assert.deepEqual(started, [1, 3, 4, 2]);
+  assert.equal(inbox.entries.size, 0);
+});
+
+test('parallel drain waits for pending DB writes before retry and preserves failed packets', async (t) => {
+  const dir = directory(t);
+  const inbox = new IngestInbox(dir, { drainConcurrency: 2 });
+  for (const [id, devEui] of [[1, 'abc'], [2, 'abc'], [3, 'def']]) {
+    inbox.put(JSON.stringify({ id, deviceInfo: { devEui } }));
+  }
+  const failedWrite = Promise.withResolvers();
+  const pendingWrite = Promise.withResolvers();
+  let settled = false;
+  const flush = assert.rejects(inbox.flush(async ({ id }) => {
+    assert.ok(id === 1 || id === 3);
+    await (id === 1 ? failedWrite.promise : pendingWrite.promise);
+  }), /DB unavailable/).then(() => { settled = true; });
+  failedWrite.reject(new Error('DB unavailable'));
+  await new Promise(resolve => setImmediate(resolve));
+  assert.equal(settled, false);
+  assert.equal(inbox.entries.size, 3);
+  pendingWrite.resolve();
+  await flush;
+  const recovered = [];
+  await new IngestInbox(dir, { drainConcurrency: 2 }).flush(async ({ id }) => { recovered.push(id); });
+  assert.deepEqual(recovered.sort(), [1, 2]);
+});
+
 test('crash after commit but before inbox removal replays the same immutable event', async (t) => {
   const dir = directory(t);
   const inbox = new IngestInbox(dir);
