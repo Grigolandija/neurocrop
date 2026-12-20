@@ -280,7 +280,8 @@ test('measurement presence remains compatible with older firmware without conver
   const source = fs.readFileSync(new URL('../api.js', import.meta.url), 'utf8');
   assert.match(source, /normalizeTelemetryBoolean\(measurement\?\.raw_object\?\.sensors/);
   assert.match(source, /normalizeTelemetryNumber\(measurementMetricValue\(measurement, metric\)\) !== null/);
-  assert.match(source, /IS NULL OR lower\([^\n]+\) IN \('true', '1'\)/);
+  const metrics = fs.readFileSync(new URL('../metrics.js', import.meta.url), 'utf8');
+  assert.match(metrics, /IS NULL OR lower\([^\n]+\) IN \('true', '1'\)/);
   assert.match(source, /const numericValue = normalizeTelemetryNumber\(value\);\n\s+if \(numericValue === null\) return;/);
   assert.doesNotMatch(source, /if \(!Number\.isFinite\(Number\(value\)\)\) return;/);
 });
@@ -1905,7 +1906,7 @@ test('action reset is tenant-scoped, administrator-only and explicitly confirmed
 test('latest readings expose a one-hour change from a bounded historical baseline', () => {
   const source = fs.readFileSync(new URL('../api.js', import.meta.url), 'utf8');
   const routeStart = source.indexOf("app.get('/readings/latest'");
-  const route = source.slice(routeStart, source.indexOf("function historicalSensorPresenceCondition", routeStart));
+  const route = source.slice(routeStart, source.indexOf("async function getSectionHistoryScope", routeStart));
   assert.ok(routeStart >= 0);
   assert.match(route, /currentMeasurementTimes = currentSamples\.map/);
   assert.match(route, /unnest\(\$1::text\[\], \$2::timestamptz\[\]\) latest\(dev_eui, time\)/);
@@ -1925,7 +1926,7 @@ test('latest readings aggregate section values and changes with an arithmetic me
 
   const source = fs.readFileSync(new URL('../api.js', import.meta.url), 'utf8');
   const routeStart = source.indexOf("app.get('/readings/latest'");
-  const route = source.slice(routeStart, source.indexOf("function historicalSensorPresenceCondition", routeStart));
+  const route = source.slice(routeStart, source.indexOf("async function getSectionHistoryScope", routeStart));
   assert.ok(routeStart >= 0);
   assert.match(route, /const value = meanValue\(values\)/);
   assert.match(route, /const oneHourChange = meanValue\(/);
@@ -1935,7 +1936,7 @@ test('latest readings aggregate section values and changes with an arithmetic me
 test('latest readings keep the newest valid value per metric when uplinks are stale or partial', () => {
   const source = fs.readFileSync(new URL('../api.js', import.meta.url), 'utf8');
   const routeStart = source.indexOf("app.get('/readings/latest'");
-  const route = source.slice(routeStart, source.indexOf("function historicalSensorPresenceCondition", routeStart));
+  const route = source.slice(routeStart, source.indexOf("async function getSectionHistoryScope", routeStart));
   assert.ok(routeStart >= 0);
   assert.match(route, /loadRecentMeasurementsByNode\(devEuis/);
   const loader = fs.readFileSync(new URL('../recent-measurements.js', import.meta.url), 'utf8');
@@ -1954,7 +1955,7 @@ test('Readings loads Sections through one batch with a bounded compatibility fal
   const client = fs.readFileSync(new URL('../../src/services/api/neurocropApi.ts', import.meta.url), 'utf8');
   const workspace = fs.readFileSync(new URL('../../src/features/readings/ReadingsWorkspace.tsx', import.meta.url), 'utf8');
   const routeStart = api.indexOf("app.get('/readings/latest-batch'");
-  const route = api.slice(routeStart, api.indexOf('function historicalSensorPresenceCondition', routeStart));
+  const route = api.slice(routeStart, api.indexOf('async function getSectionHistoryScope', routeStart));
   assert.ok(routeStart >= 0);
   assert.match(route, /requireAuth/);
   assert.match(route, /getOrganizationId\(req\)/);

@@ -45,6 +45,13 @@ test('an applied migration cannot be edited in place', async (context) => {
   );
 });
 
+test('the production line ending for peak indexes preserves the migration checksum guard', async () => {
+  const migration = (await loadMigrations()).find((item) => item.version === '0046');
+  const production = { checksum: 'e6302b40422ee03b26356a3bcde9aa40fe64572a62941887458dc9fb64d616f2' };
+  assert.doesNotThrow(() => verifyAppliedMigration(migration, production));
+  assert.throws(() => verifyAppliedMigration({ ...migration, checksum: 'different' }, production), /modified after it was applied/);
+});
+
 test('DevEUI changes cascade to node history and sensor configuration', async () => {
   const sql = await fs.readFile(new URL('../migrations/0003_node_deveui_update.sql', import.meta.url), 'utf8');
   assert.match(sql, /FOREIGN KEY \(dev_eui\) REFERENCES nodes\(dev_eui\) ON UPDATE CASCADE/);

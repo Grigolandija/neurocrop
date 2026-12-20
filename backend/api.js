@@ -10,7 +10,7 @@ import cookieParser from 'cookie-parser';
 import { query, pool } from './db.js';
 import { calcVPD, calcDewPoint, calcAbsoluteHumidity } from './calculations.js';
 import { meanValue } from './statistics.js';
-import { METRIC_LABELS, METRIC_MAP, METRIC_UNITS, METRIC_TO_COLUMN, METRIC_INTERVAL_SEC, METRIC_SENSOR_KEYS } from './metrics.js';
+import { METRIC_LABELS, METRIC_MAP, METRIC_UNITS, METRIC_TO_COLUMN, METRIC_INTERVAL_SEC, METRIC_SENSOR_KEYS, historicalSensorPresenceCondition, historyPresenceCondition } from './metrics.js';
 import { METRIC_DEFINITIONS } from './metric-registry.js';
 import { fiveMinuteExportRows, groupOriginalReadings, originalExportRows } from './measurement-export-intervals.js';
 import {
@@ -59,6 +59,7 @@ import { registerPushNotificationRoutes } from './push-notifications.js';
 import { registerAlertEmailNotificationRoutes } from './alert-email-notifications.js';
 import { createServerTiming } from './server-timing.js';
 import { registerDiagnosticRoutes } from './diagnostics/routes.js';
+import { registerResearchRoutes } from './diagnostics/research.js';
 import { startDiagnosticMonitor } from './diagnostics/repository.js';
 
 const app = express();
@@ -116,6 +117,7 @@ app.use((req, res, next) => {
 app.use(resolveOptionalClerkAuth);
 
 registerDiagnosticRoutes(app);
+registerResearchRoutes(app);
 registerAreaCultivationRoutes(app);
 registerTeamRoutes(app);
 registerPlatformOrganizationRoutes(app);
@@ -2655,18 +2657,6 @@ app.get('/readings/latest-batch', requireAuth, async (req, res) => {
     res.status(500).json({ error: { code: 'DB_ERROR', message: e.message } });
   }
 });
-
-function historicalSensorPresenceCondition(sensorPath) {
-  const value = `raw_object->'sensors'->'${sensorPath}'->>'present'`;
-  return `(${value} IS NULL OR lower(${value}) IN ('true', '1'))`;
-}
-
-function historyPresenceCondition(metric) {
-  const sensorPath = METRIC_SENSOR_KEYS[metric];
-  return sensorPath
-    ? historicalSensorPresenceCondition(sensorPath)
-    : 'TRUE';
-}
 
 async function getSectionHistoryScope(sectionId, organizationId, { includeArchived = true } = {}) {
 

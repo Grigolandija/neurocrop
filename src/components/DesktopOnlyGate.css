@@ -35,6 +35,5 @@
 .nc-desktop-notice svg { margin-bottom: 24px; color: var(--color-accent-plant); }
 .nc-desktop-notice h1 { margin: 0 0 16px; font-size: 28px; line-height: 1.2; font-weight: 600; letter-spacing: -.5px; text-wrap: balance; }
 .nc-desktop-notice p { margin: 0; font-size: 15px; line-height: 1.65; color: var(--color-text-secondary); }
-.nc-desktop-notice-address { display: inline-block; margin-top: 24px; font-size: 15px; font-weight: 600; }
 .nc-desktop-notice > footer { padding-top: 16px; font-size: 12px; color: var(--color-text-secondary); }
 .nc-desktop-notice a { color: inherit; text-underline-offset: 3px; }

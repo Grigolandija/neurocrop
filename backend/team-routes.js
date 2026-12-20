@@ -207,6 +207,7 @@ export function registerTeamRoutes(app) {
           role: membership.role,
           organizationId: membership.organization_id,
           organizationName: membership.organization_name,
+          organizationPlan: membership.subscription_plan,
           isPlatformAdmin: Boolean(req.user.isPlatformAdmin),
           isSuperAdmin: Boolean(req.user.isSuperAdmin)
         },

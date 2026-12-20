@@ -129,7 +129,8 @@ assert(
   'Displayed data must close when the user presses outside its menu.'
 )
 assert(
-  trends.includes('showSectionAggregate ? [sectionSeries, ...nodeSeries] : nodeSeries'),
+  trends.includes('showSectionAggregate ? [aggregate, ...sensors] : sensors')
+    && trends.includes('showSectionAggregate && sectionPoints.some'),
   'Node comparison must allow the Section aggregate series to be hidden.'
 )
 assert(shell.includes('useInterfaceLanguage'), 'DashboardShell must own the language control.')

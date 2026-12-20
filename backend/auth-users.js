@@ -23,6 +23,7 @@ export function publicUser(row) {
     role: row.role,
     organizationId: row.organization_id,
     organizationName: row.organization_name,
+    organizationPlan: row.subscription_plan,
     isPlatformAdmin: Boolean(row.is_platform_admin || row.is_super_admin),
     isSuperAdmin: Boolean(row.is_super_admin)
   };
@@ -81,7 +82,7 @@ export async function findUserForLogin(email, execute = query) {
 
 export async function getMemberships(userId, execute = query) {
   const { rows } = await execute(
-    `SELECT m.organization_id, m.role, o.name AS organization_name
+    `SELECT m.organization_id, m.role, o.name AS organization_name, o.subscription_plan
      FROM organization_memberships m
      JOIN organizations o ON o.id=m.organization_id
      WHERE m.user_id=$1 AND o.status='active'
@@ -116,7 +117,7 @@ export async function getSessionUser(token) {
   const tokenHash = hashSessionToken(token);
   const { rows } = await query(
     `SELECT u.id, u.email, u.display_name, u.is_platform_admin, u.is_super_admin,
-            m.role, m.organization_id, o.name AS organization_name, s.last_seen_at
+            m.role, m.organization_id, o.name AS organization_name, o.subscription_plan, s.last_seen_at
      FROM auth_sessions s
      JOIN users u ON u.id=s.user_id
      JOIN organization_memberships m ON m.user_id=u.id AND m.organization_id=s.organization_id

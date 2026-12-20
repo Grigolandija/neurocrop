@@ -215,6 +215,17 @@ input:checked + .nc-settings-switch::after { transform: translateX(1rem); }
 .nc-admin-user-organizations > span { display: inline-flex; align-items: center; gap: var(--space-4); border: 1px solid var(--color-border); border-radius: 999px; padding: .2rem .5rem; background: var(--color-surface-subtle); color: var(--color-text-secondary); font-size: var(--type-caption); font-weight: var(--weight-semibold); }
 .nc-admin-user-organizations small { color: var(--color-text-tertiary); font-size: var(--type-micro); text-transform: capitalize; }
 .nc-admin-readonly { color: var(--color-text-tertiary); font-size: var(--type-caption); }
+.nc-admin-plan-field { display: flex; align-items: center; gap: var(--space-6); white-space: nowrap; }
+.nc-admin-plan-field > select, .nc-admin-plan-field > button {
+  min-height: 2rem;
+  padding: 0 var(--space-8);
+  border: 1px solid var(--color-border);
+  border-radius: var(--radius-control);
+  font: inherit;
+}
+.nc-admin-plan-field > select { background: var(--color-surface); color: var(--color-text); }
+.nc-admin-plan-field > button { background: var(--color-primary); color: var(--color-on-primary); }
+.nc-admin-plan-field > button:disabled { opacity: .6; }
 .nc-admin-text-danger { background: transparent; font-size: var(--type-caption); font-weight: var(--weight-semibold); white-space: nowrap; }
 .nc-admin-request-list { display: grid; gap: var(--space-8); padding-top: var(--space-20); }
 .nc-admin-request-list article { display: grid; grid-template-columns: 2.5rem minmax(12rem,1fr) auto auto; align-items: center; gap: var(--space-12); border: 1px solid var(--color-border); border-left: .25rem solid var(--color-warning); border-radius: .75rem; padding: var(--space-16); background: var(--color-surface); }

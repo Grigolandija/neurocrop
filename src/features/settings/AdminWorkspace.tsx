@@ -1,8 +1,9 @@
-import { translateInterfaceText as tx } from '../../i18n'
+import { translateInterfaceText as tx, useInterfaceLanguage } from '../../i18n'
 import { Fragment, useCallback, useEffect, useState, type FormEvent } from 'react'
 import { useNavigate } from 'react-router'
 import { ModalPortal } from '../../components/ModalPortal'
 import { neurocropApi } from '../../services/api/neurocropApi'
+import { organizationPlans, type OrganizationPlan } from '../../domain/organizationPlans'
 import '../../styles/settings-workspace.css'
 
 type AdminSection = 'organizations' | 'requests' | 'users' | 'administrators' | 'gateways'
@@ -10,6 +11,7 @@ type CurrentUser = { id: string; name: string; email: string; isPlatformAdmin: b
 type Organization = {
   id: string
   name: string
+  plan?: OrganizationPlan
   status: string
   memberCount: number
   areaCount: number
@@ -17,6 +19,32 @@ type Organization = {
   nodeCount: number
   faultNodeCount: number | null
   createdAt?: string
+}
+
+function OrganizationPlanField({ organization, busy, onSave }: {
+  organization: Organization
+  busy: boolean
+  onSave: (plan: OrganizationPlan, expectedPlan: OrganizationPlan) => void
+}) {
+  const { language } = useInterfaceLanguage()
+  const lt = language === 'lt'
+  const current = organization.plan
+  const [selected, setSelected] = useState(current)
+
+  if (!current) return <>—</>
+
+  return <form className="nc-admin-plan-field" onSubmit={(event) => {
+    event.preventDefault()
+    if (selected && selected !== current && !busy) onSave(selected, current)
+  }}>
+    <select value={selected} disabled={busy}
+      aria-label={(lt ? 'Organizacijos planas – ' : 'Organization plan for ') + organization.name}
+      onChange={(event) => setSelected(event.target.value as OrganizationPlan)}>
+      {Object.entries(organizationPlans).map(([id, name]) => <option key={id} value={id}>{name}</option>)}
+      <option disabled value="control">{lt ? 'Control (planuojama)' : 'Control (planned)'}</option>
+    </select>
+    {selected !== current && <button type="submit" disabled={busy}>{lt ? 'Išsaugoti' : 'Save'}</button>}
+  </form>
 }
 type OrganizationRequest = {
   id: string
@@ -291,6 +319,7 @@ export default function AdminWorkspace() {
   const [feedback, setFeedback] = useState<Feedback | null>(null)
   const [organizationName, setOrganizationName] = useState('')
   const [ownerEmail, setOwnerEmail] = useState('')
+  const { language } = useInterfaceLanguage()
   const [latestInvite, setLatestInvite] = useState<{ url: string; email: string; sent: boolean } | null>(null)
   const [diagnostics, setDiagnostics] = useState<{ organization: Organization; nodes: DiagnosticNode[]; gateways: PlatformGateway[]; loading: boolean } | null>(null)
   const [organizationMembers, setOrganizationMembers] = useState<{ organization: Organization; members: OrganizationMember[]; loading: boolean } | null>(null)
@@ -516,7 +545,7 @@ export default function AdminWorkspace() {
 
         {section === 'organizations' ? <div className="nc-settings-flow">
           <form className="nc-admin-create" onSubmit={createOrganization}><div><strong>{tx("Create customer organization")}</strong><span>{tx("The owner receives an isolated workspace invitation.")}</span></div><label><span>{tx("Organization name")}</span><input required value={organizationName} onChange={(event) => setOrganizationName(event.target.value)} placeholder={tx("Company or institution")} /></label><label><span>{tx("Owner email")}</span><input required type="email" value={ownerEmail} onChange={(event) => setOwnerEmail(event.target.value)} placeholder="owner@example.com" /></label><button disabled={busyKey === 'create-organization'}><i className="fa-solid fa-plus" />{busyKey === 'create-organization' ? 'Creating…' :tx("Create organization")}</button></form>
-          <section className="nc-admin-table-card"><div className="nc-admin-table-wrap"><table><thead><tr><th>{tx("Organization")}</th><th>{tx("Status")}</th><th>{tx("Coverage")}</th><th>{tx("Nodes")}</th><th>{tx("Faults")}</th><th>{tx("Created")}</th><th><span className="sr-only">{tx("Actions")}</span></th></tr></thead><tbody>{filteredOrganizations.map((organization) => <tr key={organization.id}><td><strong>{organization.name}</strong><small>{organization.id}</small></td><td><span className="nc-settings-status" data-tone={organization.status === 'archived' ? 'neutral' : 'success'}><i />{organization.status ||tx("active")}</span></td><td><strong>{organization.areaCount || 0} {tx("areas ·")} {organization.sectionCount || 0} {tx("sections")}</strong><button className="nc-admin-member-link" type="button" onClick={() => void openOrganizationMembers(organization)}><i className="fa-solid fa-users" />{organization.memberCount || 0} {tx("members")}</button></td><td>{organization.nodeCount || 0}</td><td><span className="nc-settings-status" data-tone={Number(organization.faultNodeCount) > 0 ? 'warning' : 'success'}><i />{Number(organization.faultNodeCount) || 0}</span></td><td>{formatDate(organization.createdAt)}</td><td><div className="nc-admin-row-actions"><button title={tx("View members")} onClick={() => void openOrganizationMembers(organization)}><i className="fa-solid fa-users" /></button><button title={tx("Node diagnostics")} onClick={() => void openDiagnostics(organization)}><i className="fa-solid fa-stethoscope" /></button>{organization.status === 'archived' ? <button title={tx("Restore")} disabled={busyKey === `restore-${organization.id}`} onClick={() => void runAction(`restore-${organization.id}`, () => neurocropApi.restorePlatformOrganization(organization.id), `${organization.name} restored.`)}><i className="fa-solid fa-arrow-rotate-left" /></button> : <button title={tx("Archive")} disabled={busyKey === `archive-${organization.id}`} onClick={() => { if (window.confirm(`Archive ${organization.name}? Customer access will stop, but data will be kept.`)) void runAction(`archive-${organization.id}`, () => neurocropApi.archivePlatformOrganization(organization.id), `${organization.name} archived.`) }}><i className="fa-solid fa-box-archive" /></button>}{currentUser?.isSuperAdmin ? <button className="danger" title={tx("Delete permanently")} disabled={busyKey === `delete-${organization.id}`} onClick={() => { if (window.confirm(`Permanently delete ${organization.name} and all of its data? This cannot be undone.`)) void runAction(`delete-${organization.id}`, () => neurocropApi.deletePlatformOrganization(organization.id), `${organization.name} permanently deleted.`) }}><i className="fa-solid fa-trash" /></button> : null}</div></td></tr>)}{!filteredOrganizations.length && !loading ? <tr><td colSpan={7}><div className="nc-settings-empty"><i className="fa-regular fa-building" /><strong>{tx("No matching organizations")}</strong><span>{tx("Clear the search or create a customer workspace.")}</span></div></td></tr> : null}</tbody></table></div></section>
+          <section className="nc-admin-table-card"><div className="nc-admin-table-wrap"><table><thead><tr><th>{tx("Organization")}</th><th>{tx("Status")}</th><th>{language === 'lt' ? 'Planas' : 'Plan'}</th><th>{tx("Coverage")}</th><th>{tx("Nodes")}</th><th>{tx("Faults")}</th><th>{tx("Created")}</th><th><span className="sr-only">{tx("Actions")}</span></th></tr></thead><tbody>{filteredOrganizations.map((organization) => <tr key={organization.id}><td><strong>{organization.name}</strong><small>{organization.id}</small></td><td><span className="nc-settings-status" data-tone={organization.status === 'archived' ? 'neutral' : 'success'}><i />{organization.status ||tx("active")}</span></td><td><OrganizationPlanField key={organization.plan} organization={organization} busy={Boolean(busyKey)} onSave={(plan, expectedPlan) => void runAction(`plan-${organization.id}`, () => neurocropApi.setPlatformOrganizationPlan(organization.id, plan, expectedPlan), language === 'lt' ? 'Organizacijos planas išsaugotas.' : 'Organization plan saved.')} /></td><td><strong>{organization.areaCount || 0} {tx("areas ·")} {organization.sectionCount || 0} {tx("sections")}</strong><button className="nc-admin-member-link" type="button" onClick={() => void openOrganizationMembers(organization)}><i className="fa-solid fa-users" />{organization.memberCount || 0} {tx("members")}</button></td><td>{organization.nodeCount || 0}</td><td><span className="nc-settings-status" data-tone={Number(organization.faultNodeCount) > 0 ? 'warning' : 'success'}><i />{Number(organization.faultNodeCount) || 0}</span></td><td>{formatDate(organization.createdAt)}</td><td><div className="nc-admin-row-actions"><button title={tx("View members")} onClick={() => void openOrganizationMembers(organization)}><i className="fa-solid fa-users" /></button><button title={tx("Node diagnostics")} onClick={() => void openDiagnostics(organization)}><i className="fa-solid fa-stethoscope" /></button>{organization.status === 'archived' ? <button title={tx("Restore")} disabled={busyKey === `restore-${organization.id}`} onClick={() => void runAction(`restore-${organization.id}`, () => neurocropApi.restorePlatformOrganization(organization.id), `${organization.name} restored.`)}><i className="fa-solid fa-arrow-rotate-left" /></button> : <button title={tx("Archive")} disabled={busyKey === `archive-${organization.id}`} onClick={() => { if (window.confirm(`Archive ${organization.name}? Customer access will stop, but data will be kept.`)) void runAction(`archive-${organization.id}`, () => neurocropApi.archivePlatformOrganization(organization.id), `${organization.name} archived.`) }}><i className="fa-solid fa-box-archive" /></button>}{currentUser?.isSuperAdmin ? <button className="danger" title={tx("Delete permanently")} disabled={busyKey === `delete-${organization.id}`} onClick={() => { if (window.confirm(`Permanently delete ${organization.name} and all of its data? This cannot be undone.`)) void runAction(`delete-${organization.id}`, () => neurocropApi.deletePlatformOrganization(organization.id), `${organization.name} permanently deleted.`) }}><i className="fa-solid fa-trash" /></button> : null}</div></td></tr>)}{!filteredOrganizations.length && !loading ? <tr><td colSpan={8}><div className="nc-settings-empty"><i className="fa-regular fa-building" /><strong>{tx("No matching organizations")}</strong><span>{tx("Clear the search or create a customer workspace.")}</span></div></td></tr> : null}</tbody></table></div></section>
         </div> : null}
 
         {section === 'requests' ? <section className="nc-admin-request-list">{requests.map((request) => <article key={request.id}><span><i className="fa-solid fa-building-circle-arrow-right" /></span><div><strong>{request.organizationName}</strong><p>{request.name ||tx("New customer")} · {request.email}</p><small>{tx("Requested")} {formatDate(request.createdAt)}</small></div><span className="nc-settings-status" data-tone="warning"><i />{tx("Pending")}</span><div><button className="secondary" disabled={Boolean(busyKey)} onClick={() => { if (window.confirm(`Reject ${request.organizationName}?`)) void runAction(`reject-${request.id}`, () => neurocropApi.rejectOrganizationRequest(request.id), `${request.organizationName} request rejected.`) }}>{tx("Reject")}</button><button disabled={Boolean(busyKey)} onClick={() => { if (window.confirm(`Approve ${request.organizationName} and create its workspace?`)) void runAction(`approve-${request.id}`, () => neurocropApi.approveOrganizationRequest(request.id), `${request.organizationName} approved and created.`) }}>{tx("Approve")}</button></div></article>)}{!requests.length && !loading ? <div className="nc-settings-empty"><i className="fa-regular fa-circle-check" /><strong>{tx("No pending requests")}</strong><span>{tx("New organization requests will appear here for review.")}</span></div> : null}</section> : null}
