@@ -124,8 +124,8 @@ export function registerResearchRoutes(app) {
     res.json({ experiments, nodes });
   }));
 
-  app.post(`${root}/experiments`, requireUserAuth, research, writers, handler(saveExperiment));
-  app.patch(`${root}/experiments/:id`, requireUserAuth, research, writers, handler(saveExperiment));
+  app.post(`${root}/experiments`, requireUserAuth, writers, research, handler(saveExperiment));
+  app.patch(`${root}/experiments/:id`, requireUserAuth, writers, research, handler(saveExperiment));
 
   app.get(`${root}/experiments/:id/results`, requireUserAuth, research, handler(async (req, res, orgId) => {
     const { areaId, id } = req.params;

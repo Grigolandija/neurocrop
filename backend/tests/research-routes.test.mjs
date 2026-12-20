@@ -67,6 +67,10 @@ test('viewers cannot write experiments and owners cannot assign a node twice', a
   const query = t.mock.method(pool, 'query', () => assert.fail('Invalid request reached the database'));
   const viewerResult = await request('POST', path, { user: viewer, body: experiment });
   assert.equal(viewerResult.status, 403);
+  const monitoringViewer = await request('POST', path, {
+    user: { ...viewer, organizationPlan: 'monitoring' }, body: experiment,
+  });
+  assert.equal(monitoringViewer.body.error.code, 'FORBIDDEN');
   const duplicate = { ...experiment, groups: [groups[0], { ...groups[1], nodeIds: ['a'] }] };
   const duplicateResult = await request('POST', path, { body: duplicate });
   assert.equal(duplicateResult.status, 400);
