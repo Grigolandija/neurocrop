@@ -8,6 +8,7 @@ import { deleteClerkUserIdentity } from './clerk-auth.js';
 import { statusFromMeasurementTime } from './score.js';
 import { buildNodeHealth, expectedUplinkIntervalSec } from './node-health.js';
 import { defaultCropProfileMetricsJson } from './crop-profile-defaults.js';
+import { ORGANIZATION_PLANS } from './organization-plans.js';
 
 const INVITE_TTL_DAYS = 14;
 const APP_BASE_URL = process.env.APP_BASE_URL || process.env.APP_URL || 'https://neurocrop.lt';
@@ -475,7 +476,7 @@ export function registerPlatformOrganizationRoutes(app) {
   app.get('/platform/organizations', requireUserAuth, requirePlatformAdmin, async (req, res, next) => {
     try {
       const { rows } = await query(
-        `SELECT o.id, o.name, o.status, o.archived_at, o.created_at,
+        `SELECT o.id, o.name, o.status, o.archived_at, o.created_at, o.subscription_plan,
                 COUNT(DISTINCT m.user_id)::int AS member_count,
                 COUNT(DISTINCT a.id)::int AS area_count,
                 COUNT(DISTINCT s.id)::int AS section_count,
@@ -501,6 +502,7 @@ export function registerPlatformOrganizationRoutes(app) {
           id: row.id,
           name: row.name,
           status: row.status || 'active',
+          plan: row.subscription_plan,
           archivedAt: row.archived_at,
           createdAt: row.created_at,
           memberCount: row.member_count,
@@ -512,6 +514,49 @@ export function registerPlatformOrganizationRoutes(app) {
       });
     } catch (error) {
       next(error);
+    }
+  });
+
+  app.patch('/platform/organizations/:organizationId/plan', requireUserAuth, requirePlatformAdmin, async (req, res, next) => {
+    const { plan, expectedPlan } = req.body ?? {};
+    if (!ORGANIZATION_PLANS.includes(plan) || !ORGANIZATION_PLANS.includes(expectedPlan)) {
+      return res.status(400).json({ error: { code: 'VALIDATION_ERROR', message: 'Select a supported organization plan.' } });
+    }
+
+    let client;
+    try {
+      client = await pool.connect();
+      await client.query('BEGIN');
+      const { organizationId } = req.params;
+      const { rows: [current] } = await client.query(
+        'SELECT subscription_plan FROM organizations WHERE id=$1 FOR UPDATE',
+        [organizationId],
+      );
+      if (!current) {
+        await client.query('ROLLBACK');
+        return res.status(404).json({ error: { code: 'NOT_FOUND', message: 'Organization not found.' } });
+      }
+      if (current.subscription_plan !== plan) {
+        if (current.subscription_plan !== expectedPlan) {
+          await client.query('ROLLBACK');
+          return res.status(409).json({
+            error: { code: 'PLAN_CHANGED', message: 'The plan was changed by another administrator. Reload the organization list.' },
+          });
+        }
+        await client.query('UPDATE organizations SET subscription_plan=$2 WHERE id=$1', [organizationId, plan]);
+        await client.query(
+          `INSERT INTO organization_plan_changes (organization_id, previous_plan, new_plan, changed_by)
+           VALUES ($1,$2,$3,$4)`,
+          [organizationId, current.subscription_plan, plan, req.user.id],
+        );
+      }
+      await client.query('COMMIT');
+      res.json({ id: organizationId, plan });
+    } catch (error) {
+      if (client) await client.query('ROLLBACK').catch(() => {});
+      next(error);
+    } finally {
+      client?.release();
     }
   });
 

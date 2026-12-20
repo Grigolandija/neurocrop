@@ -6,8 +6,8 @@ const json = (payload: Payload) => JSON.stringify(payload)
 // Analysis scans up to 30 days of readings; keep ordinary API calls at 15 seconds.
 const diagnosticTimeoutMs = 90_000
 const encoded = (value: string) => encodeURIComponent(value)
-const structuralMutation = async (path: string, options: RequestInit) => {
-  const result = await request(path, options)
+const structuralMutation = async <T = unknown>(path: string, options: RequestInit) => {
+  const result = await request<T>(path, options)
   // A GET may have started after the mutation request invalidated the cache but
   // before the server committed it. Clear that potentially stale result again.
   invalidateRequestCache()
@@ -38,6 +38,11 @@ export const neurocropApi = {
   inviteMember: (payload: Payload) => request('/invitations', { method: 'POST', body: json(payload) }),
   revokeInvitation: (id: string) => request(`/invitations/${encoded(id)}`, { method: 'DELETE' }),
   getPlatformOrganizations: () => request('/platform/organizations'),
+  setPlatformOrganizationPlan: (id: string, plan: string, expectedPlan: string) =>
+    structuralMutation(`/platform/organizations/${encoded(id)}/plan`, {
+      method: 'PATCH',
+      body: json({ plan, expectedPlan }),
+    }),
   getPlatformIntegrations: () => request('/platform/integrations'),
   getPlatformGatewayUpdates: () => request('/platform/gateway-updates', { cache: 'no-store' }),
   assignPlatformGateway: (gatewayId: string, organizationId: string | null) => request(`/platform/gateways/${encoded(gatewayId)}/organization`, { method: 'PATCH', body: json({ organizationId }) }),
@@ -71,6 +76,17 @@ export const neurocropApi = {
   getDiagnosticSchedule: (areaId: string) => request(`/diagnostics/areas/${encoded(areaId)}/schedule`, { cache: 'no-store' }),
   saveDiagnosticSchedule: (areaId: string, payload: Payload) => request(`/diagnostics/areas/${encoded(areaId)}/schedule`, { method: 'POST', body: json(payload) }),
   createDiagnosticCalibration: (payload: Payload) => request('/diagnostics/calibrations', { method: 'POST', body: json(payload) }),
+  getResearchArea: <T>(areaId: string, signal?: AbortSignal) =>
+    request<T>(`/research/areas/${encoded(areaId)}`, { signal, cache: 'no-store' }),
+  saveResearchExperiment: <T>(areaId: string, id: string | undefined, payload: Payload) =>
+    structuralMutation<T>(`/research/areas/${encoded(areaId)}/experiments${id ? `/${encoded(id)}` : ''}`, {
+      method: id ? 'PATCH' : 'POST',
+      body: json(payload),
+    }),
+  getResearchResults: <T>(areaId: string, id: string, metric: string, signal?: AbortSignal) =>
+    request<T>(`/research/areas/${encoded(areaId)}/experiments/${encoded(id)}/results${queryString({ metric })}`, { signal, cache: 'no-store' }),
+  getCalibrationHistory: <T>(node: string, after: string, signal?: AbortSignal) =>
+    request<T>(`/research/calibrations${queryString({ node, after })}`, { signal, cache: 'no-store' }),
   createDiagnosticCycle: (payload: Payload) => request('/diagnostics/cycles', { method: 'POST', body: json(payload) }),
   createControllerEvent: (payload: Payload) => request('/diagnostics/controller-events', { method: 'POST', body: json(payload) }),
   getDashboard: () => request('/dashboard'),

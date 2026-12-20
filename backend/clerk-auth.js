@@ -262,7 +262,7 @@ async function selectedMembership(userId, sessionId, execute = query) {
 async function linkedClerkSessionUser(clerkUserId, sessionId, execute = query) {
   const { rows } = await execute(
     `SELECT u.id, u.email, u.display_name, u.is_active, u.is_platform_admin, u.is_super_admin,
-            m.role, m.organization_id, o.name AS organization_name,
+            m.role, m.organization_id, o.name AS organization_name, o.subscription_plan,
             c.organization_id AS context_organization_id,
             c.last_seen_at AS context_last_seen_at
      FROM users u

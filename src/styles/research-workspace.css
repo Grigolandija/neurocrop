@@ -1,0 +1,43 @@
+.research-workspace {
+  display: grid;
+  gap: 16px;
+  max-width: 1120px;
+}
+.research-workspace h2, .research-workspace h3, .research-workspace p { margin: 0; }
+.research-workspace p, .research-workspace small { color: var(--diag-muted); overflow-wrap: anywhere; }
+.research-heading { display: flex; flex-wrap: wrap; align-items: end; justify-content: space-between; gap: 12px; }
+.research-heading p { margin-top: 6px; }
+.research-editor, .research-results {
+  display: grid;
+  gap: 16px;
+  padding: 18px;
+  border: 1px solid var(--diag-border);
+  border-radius: 10px;
+  background: var(--diag-soft);
+}
+.research-fields { display: grid; grid-template-columns: repeat(auto-fit, minmax(210px, 1fr)); gap: 12px; padding: 0; border: 0; margin: 0; }
+.research-full { grid-column: 1 / -1; }
+.research-workspace label { display: grid; gap: 5px; font-size: var(--type-caption); }
+.research-workspace :is(input:not([type="checkbox"]), select, textarea) {
+  font: inherit;
+  color: inherit;
+  min-width: 0;
+  padding: 7px 9px;
+  border: 1px solid var(--diag-border);
+  border-radius: 7px;
+  background: var(--diag-panel, #fff);
+}
+.research-workspace textarea { resize: vertical; }
+.research-workspace .diag-tabs button[aria-pressed="true"] { border-color: var(--diag-green); font-weight: 650; }
+.research-groups, .research-members { display: grid; gap: 12px; grid-template-columns: repeat(auto-fit, minmax(210px, 1fr)); }
+.research-groups fieldset { display: grid; align-content: start; gap: 9px; margin: 0; padding: 12px; border: 1px solid var(--diag-border); border-radius: 8px; }
+.research-groups legend { padding-inline: 5px; font-weight: 650; }
+.research-node-options { display: grid; gap: 4px; max-height: 170px; overflow: auto; }
+.research-node-options label { display: flex; align-items: center; gap: 6px; min-height: 24px; }
+.research-node-options label:has(input:disabled) { opacity: .56; }
+.research-actions { display: flex; justify-content: end; gap: 8px; flex-wrap: wrap; }
+.research-filter { justify-self: start; }
+.research-members > div { padding: 10px 12px; border: 1px solid var(--diag-border); border-radius: 8px; }
+.research-members p { margin-top: 4px; }
+.research-workspace table th { text-align: left; }
+.research-workspace table code { white-space: pre-wrap; overflow-wrap: anywhere; }

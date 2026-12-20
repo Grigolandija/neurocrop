@@ -6,6 +6,7 @@ import { randomUUID } from 'node:crypto';
 import { pool } from '../db.js';
 import { analyzeObservations, METHOD_VERSION } from './engine.js';
 import { advanceDetector, expireDetector } from './detector.js';
+import { DIAGNOSTICS_PLANS } from '../organization-plans.js';
 
 export async function buildAreaDiagnostic(db, organizationId, areaId, {days=7,to=new Date().toISOString(),timeZone='Europe/Vilnius'}={}) {
   if(![7,14,30].includes(Number(days)))throw Object.assign(new Error('Choose 7, 14 or 30 days'),{status:400});
@@ -103,7 +104,13 @@ export function startDiagnosticMonitor({evaluateRisks}={}){
     running=(async()=>{
       const {rows}=await pool.query("SELECT id FROM organizations WHERE status='active'");
       for(const tenant of rows){if(stopped)break;try{await processDiagnosticTenant(tenant.id);await evaluateRisks?.(tenant.id);}catch(e){console.error('[diagnostics] evaluation failed',e.message);}}
-      const {rows:schedules}=await pool.query('SELECT * FROM diagnostic_schedules WHERE enabled=true AND next_run_at<=now() ORDER BY next_run_at LIMIT 10');
+      const {rows:schedules}=await pool.query(
+        `SELECT s.* FROM diagnostic_schedules s
+         JOIN organizations o ON o.id=s.organization_id
+         WHERE o.status='active' AND o.subscription_plan=ANY($1::text[]) AND s.enabled AND s.next_run_at<=now()
+         ORDER BY s.next_run_at LIMIT 10`,
+        [DIAGNOSTICS_PLANS],
+      );
       for(const schedule of schedules){if(stopped)break;try{
         // Immutable unique schedule key makes concurrent API replicas idempotent.
         await saveReport(pool,schedule.organization_id,schedule.area_id,{days:schedule.days,to:schedule.next_run_at,timeZone:schedule.time_zone},null,`${schedule.organization_id}:${schedule.area_id}:${new Date(schedule.next_run_at).toISOString()}`);
