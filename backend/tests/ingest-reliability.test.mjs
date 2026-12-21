@@ -18,6 +18,16 @@ function directory(t) {
   return dir;
 }
 
+function deferred() {
+  let resolve;
+  let reject;
+  const promise = new Promise((resolvePromise, rejectPromise) => {
+    resolve = resolvePromise;
+    reject = rejectPromise;
+  });
+  return { promise, resolve, reject };
+}
+
 test('the real worker promptly drains a multi-batch backlog after DB recovery and stops on shutdown', async t => {
   const inbox = new IngestInbox(directory(t)), scheduled = [];
   for (let i = 0; i < 250; i++) inbox.put(JSON.stringify({ id: i }));
@@ -74,8 +84,8 @@ test('independent devices drain in parallel and packets from one device stay in 
   for (const [id, devEui] of [[1, ' ABC '], [2, 'abc'], [3, 'def'], [4, 'fed']]) {
     inbox.put(JSON.stringify({ id, deviceInfo: { devEui } }));
   }
-  const first = Promise.withResolvers();
-  const third = Promise.withResolvers();
+  const first = deferred();
+  const third = deferred();
   const started = [];
   const flushing = inbox.flush(async ({ id }) => {
     started.push(id);
@@ -98,8 +108,8 @@ test('parallel drain waits for pending DB writes before retry and preserves fail
   for (const [id, devEui] of [[1, 'abc'], [2, 'abc'], [3, 'def']]) {
     inbox.put(JSON.stringify({ id, deviceInfo: { devEui } }));
   }
-  const failedWrite = Promise.withResolvers();
-  const pendingWrite = Promise.withResolvers();
+  const failedWrite = deferred();
+  const pendingWrite = deferred();
   let settled = false;
   const flush = assert.rejects(inbox.flush(async ({ id }) => {
     assert.ok(id === 1 || id === 3);
