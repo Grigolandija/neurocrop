@@ -3,6 +3,7 @@ import fs from 'node:fs';
 import test from 'node:test';
 import { METRIC_DEFINITIONS } from '../metric-registry.js';
 import { generateSimulatedMeasurement, simulatedSensorPresence } from '../simulated-nodes.js';
+import { METRIC_DEFINITIONS } from '../metric-registry.js';
 
 const migrationUrl = new URL('../migrations/0023_simulated_nodes.sql', import.meta.url);
 const migration = fs.readFileSync(migrationUrl, 'utf8');
