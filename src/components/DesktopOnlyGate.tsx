@@ -36,7 +36,7 @@ function MobileRetirementNotice() {
         </svg>
         <h1 id="desktop-notice-title">{lt ? 'Naudokite NeuroCrop kompiuteryje' : 'Use NeuroCrop on your computer'}</h1>
         <p>{lt ? 'Mobilioji versija nebepalaikoma. Norėdami naudotis sistema, atidarykite neurocrop.lt kompiuterio naršyklėje.' : 'The mobile version is no longer supported. To use the system, open neurocrop.lt in a desktop browser.'}</p>
-        <a href={lt ? '/product.html?lang=lt' : '/product.html?lang=en'} style={{display:'inline-block', marginTop:16, padding:'12px 20px', borderRadius:30, color:'white', background:'#154839'}}>{lt ? 'Kaip veikia Neurocrop?' : 'How does Neurocrop work?'}</a>
+        <a href={lt ? 'https://neurocrop.lt/lt/' : 'https://neurocrop.lt/en/'} style={{display:'inline-block', marginTop:16, padding:'12px 20px', borderRadius:30, color:'white', background:'#154839'}}>{lt ? 'Kaip veikia Neurocrop?' : 'How does Neurocrop work?'}</a>
       </section>
       <footer>
         <a href="/es-finansuojamas-projektas">{lt ? 'ES finansuojamas projektas' : 'EU-funded project'}</a>
