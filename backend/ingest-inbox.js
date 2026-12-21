@@ -5,9 +5,10 @@ import { createHash } from 'node:crypto';
 // One writer per directory. MQTT acknowledgement is allowed only after put()
 // has fsynced the file AND directory. Files are deleted only after DB commit.
 export class IngestInbox {
-  constructor(directory, { maxBytes = 1024 * 1024 * 1024 } = {}) {
+  constructor(directory, { maxBytes = 1024 * 1024 * 1024, drainConcurrency = 1 } = {}) {
     this.directory = directory;
     this.maxBytes = maxBytes;
+    this.drainConcurrency = drainConcurrency;
     this.flushing = null;
     fs.mkdirSync(directory, { recursive: true, mode: 0o700 });
     this.entries = new Map(fs.readdirSync(directory)
@@ -42,14 +43,44 @@ export class IngestInbox {
   }
 
   async drain(consume) {
+    const packetsByDevice = new Map();
     for (const [name, size] of [...this.entries].slice(0, 100)) {
       const file = path.join(this.directory, name);
-      await consume(JSON.parse(fs.readFileSync(file, 'utf8')));
-      fs.unlinkSync(file);
-      this.entries.delete(name);
-      this.bytes -= size;
-      this.syncDirectory();
+      const message = JSON.parse(fs.readFileSync(file, 'utf8'));
+      const devEui = String(message?.deviceInfo?.devEui || '').trim().toLowerCase();
+      if (!packetsByDevice.has(devEui)) packetsByDevice.set(devEui, []);
+      packetsByDevice.get(devEui).push({ name, size, file, message });
     }
+
+    // Keep each device's packets in order while other devices wait on the DB.
+    // Stop taking new work on failure and let in-flight writes settle before retry.
+    const devices = packetsByDevice.values();
+    let failed = false;
+    const drainDevices = async () => {
+      try {
+        while (!failed) {
+          const next = devices.next();
+          if (next.done) return;
+          for (const { name, size, file, message } of next.value) {
+            if (failed) return;
+            await consume(message);
+            fs.unlinkSync(file);
+            this.entries.delete(name);
+            this.bytes -= size;
+            this.syncDirectory();
+          }
+        }
+      } catch (error) {
+        failed = true;
+        throw error;
+      }
+    };
+    const results = await Promise.allSettled(Array.from(
+      { length: Math.min(this.drainConcurrency, packetsByDevice.size) },
+      drainDevices,
+    ));
+    const failure = results.find(result => result.status === 'rejected');
+    if (failure) throw failure.reason;
   }
 }
 

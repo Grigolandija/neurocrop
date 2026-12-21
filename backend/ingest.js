@@ -19,7 +19,7 @@ import {
 const MQTT_URL = process.env.MQTT_URL || 'mqtt://mosquitto:1883';
 const MQTT_TOPIC = process.env.MQTT_TOPIC || 'application/+/device/+/event/up';
 const READY_FILE = process.env.INGEST_READY_FILE || '/tmp/neurocrop-ingest-ready';
-const inbox = new IngestInbox(process.env.INGEST_INBOX_DIR || './ingest-inbox');
+const inbox = new IngestInbox(process.env.INGEST_INBOX_DIR || './ingest-inbox', { drainConcurrency: 4 });
 let databaseHealthy = true;
 let storageHealthy = true;
 let shuttingDown = false;
@@ -79,7 +79,7 @@ client.handleMessage = (packet, callback) => storeMessage(packet, (error) => {
 });
 
 async function flushInbox() {
-  if (shuttingDown) return;
+  if (shuttingDown || inbox.flushing) return;
   try {
     await inbox.flush(handleUplink);
     databaseHealthy = true;
